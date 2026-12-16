@@ -193,6 +193,52 @@ h1 {
 
 .guide { stroke: rgba(140, 96, 88, 0.45); }
 
+.fiber {
+  fill: none;
+  stroke: rgba(92, 58, 52, 0.22);
+  stroke-width: 0.75;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.breast {
+  fill: #e4b5a6;
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.areola {
+  fill: #d7a394;
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+.nipple {
+  fill: #c48b80;
+  pointer-events: none;
+}
+
+.breast-fold {
+  fill: none;
+  stroke: rgba(168, 104, 96, 0.55);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.tendon {
+  fill: #f4e6dc;
+  stroke: rgba(176, 140, 128, 0.4);
+  stroke-width: 0.6;
+  pointer-events: none;
+}
+
+.shade {
+  fill: rgba(176, 112, 100, 0.13);
+  stroke: none;
+  pointer-events: none;
+}
+
 .hair { fill: #b08980; pointer-events: none; }
 .hair-dark { fill: #8f6b64; }
 .iris { fill: #7d6864; pointer-events: none; }

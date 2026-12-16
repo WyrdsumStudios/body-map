@@ -1,4 +1,4 @@
-import { VIEWBOX, VIEWS } from "./figures.js";
+import { VIEWBOX, VIEWS } from "./figures.js?v=3";
 import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
 import { statesFromRecords } from "./records.js";
@@ -163,6 +163,7 @@ function drawFigure() {
   }));
   root.appendChild(el("path", { d: spec.body, class: "skin", fill: "url(#skin)" }));
   if (spec.arm) root.appendChild(el("path", { d: spec.arm, class: "skin", fill: "url(#skin)" }));
+  appendForms(root, spec, "under");
 
   if (state.layer === "muscles") {
     const bodyMuscles = el("g", { "clip-path": "url(#body-clip)" });
@@ -170,6 +171,15 @@ function drawFigure() {
     for (const muscle of spec.muscles) {
       const target = armMuscles && ARM_KEYS.has(muscle.key) ? armMuscles : bodyMuscles;
       target.appendChild(muscleShape(muscle));
+      if (muscle.fibers && muscle.fibers.length) {
+        const clipId = `fib-${muscle.id}`;
+        const clip = el("clipPath", { id: clipId });
+        clip.appendChild(el("path", { d: muscle.d }));
+        svg.querySelector("defs").appendChild(clip);
+        const fibers = el("g", { "clip-path": `url(#${clipId})` });
+        for (const d of muscle.fibers) fibers.appendChild(el("path", { d, class: "fiber" }));
+        target.appendChild(fibers);
+      }
       target.appendChild(muscleHit(muscle));
     }
     root.appendChild(bodyMuscles);
@@ -178,6 +188,7 @@ function drawFigure() {
       root.appendChild(el("path", { d, class: "guide" }));
     }
   }
+  appendForms(root, spec, "over");
 
   for (const d of spec.landmarks) root.appendChild(el("path", { d, class: "landmark" }));
   spec.hair.forEach((d, index) => {
@@ -202,6 +213,16 @@ function drawFigure() {
 
   figureHost.replaceChildren(svg);
   paintSelection();
+}
+
+function appendForms(parent, spec, slot) {
+  for (const form of spec.forms || []) {
+    if ((form.slot || "over") !== slot) continue;
+    const when = form.when || "both";
+    if (when === "base" && state.layer !== "base") continue;
+    if (when === "muscles" && state.layer !== "muscles") continue;
+    parent.appendChild(el("path", { d: form.d, class: form.class || "form" }));
+  }
 }
 
 function muscleShape(muscle) {
