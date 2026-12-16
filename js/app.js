@@ -1,9 +1,9 @@
-import { PLATES } from "./plates.js?v=9";
+import { PLATES } from "./plates.js?v=11";
 import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
 import { createRecord, statesFromRecords } from "./records.js";
 import { MUSCLES } from "./muscles.js";
-import { bodyBob, boneAngles, changeLines, DEFAULT_STRIDE_MS, gaitPose, muscleWorking, trunkSway } from "./walk.js";
+import { boneAngles, changeLines, DEFAULT_STRIDE_MS, gaitPose, GROUND_Y, muscleWorking, soleY, trunkSway } from "./walk.js";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -310,20 +310,43 @@ function drawPuppet() {
   const farArm = el("g");
   const nearLeg = el("g");
   const nearArm = el("g");
-  farLeg.append(far.thigh, far.shank, far.foot);
-  farArm.append(far["upper-arm"], far.forearm);
-  nearLeg.append(groups.thigh, groups.shank, groups.foot);
-  nearArm.append(groups["upper-arm"], groups.forearm);
+  const caps = {
+    nearElbow: el("g"),
+    nearKnee: el("g"),
+    farElbow: el("g"),
+    farKnee: el("g"),
+  };
+  // The far arm hangs from the shoulder, behind the torso. The clip keeps
+  // the hand from showing up as a loose piece beside the near hip.
+  const clip = el("clipPath", { id: "far-arm-clip" });
+  clip.appendChild(el("rect", { x: "400", y: "160", width: "170", height: "300" }));
+  svg.insertBefore(clip, root);
+  farArm.setAttribute("clip-path", "url(#far-arm-clip)");
+  farLeg.append(far.thigh, far.shank, far.foot, caps.farKnee);
+  farArm.append(far["upper-arm"], far.forearm, caps.farElbow);
+  nearLeg.append(groups.thigh, groups.shank, groups.foot, caps.nearKnee);
+  nearArm.append(groups["upper-arm"], groups.forearm, caps.nearElbow);
   world.append(farLeg, farArm, groups.trunk, nearLeg, nearArm);
   root.appendChild(world);
 
   addBones(groups, pivots, "#e7d2cb");
-  addBones(far, pivots, "#c9b4ae");
+  addBones(far, pivots, "#d9c3bb");
   for (const name of Object.keys(groups)) {
     groups[name].appendChild(puppetImage(layer[name].near));
   }
   for (const name of Object.keys(far)) {
+    // The far forearm is the piece that was floating beside the hip.
+    // The upper arm, behind the torso, is enough to read the far arm.
+    if (name === "forearm") continue;
     far[name].appendChild(puppetImage(layer[name].far));
+  }
+  const cap = layer.caps || {};
+  if (cap.hip) groups.trunk.appendChild(puppetImage(cap.hip.near));
+  if (cap.shoulder) groups.trunk.appendChild(puppetImage(cap.shoulder.near));
+  if (cap.elbow) caps.nearElbow.appendChild(puppetImage(cap.elbow.near));
+  if (cap.knee) {
+    caps.nearKnee.appendChild(puppetImage(cap.knee.near));
+    caps.farKnee.appendChild(puppetImage(cap.knee.far));
   }
 
   const hits = el("g", { class: "plate-hits" });
@@ -334,16 +357,16 @@ function drawPuppet() {
   const shadow = el("g", { class: "ground" });
   shadow.appendChild(el("ellipse", {
     cx: "456",
-    cy: "1124",
+    cy: String(GROUND_Y + 8),
     rx: "78",
     ry: "7",
     fill: "rgba(120, 86, 74, 0.16)",
   }));
   shadow.appendChild(el("line", {
     x1: "390",
-    y1: "1124",
+    y1: String(GROUND_Y + 6),
     x2: "524",
-    y2: "1124",
+    y2: String(GROUND_Y + 6),
     stroke: "rgba(120, 86, 74, 0.35)",
     "stroke-width": "2",
     "stroke-linecap": "round",
@@ -369,7 +392,7 @@ function drawPuppet() {
     const segment = SEGMENT_OVERRIDE[key] || segmentAt(box.x + box.width / 2, box.y + box.height / 2);
     (groups[segment] || groups.trunk).appendChild(path);
   }
-  rig = { world, groups, far, farLeg, nearLeg, pivots, svg };
+  rig = { world, groups, far, farLeg, nearLeg, caps, pivots, svg };
   applyFrame();
   paintSelection();
 }
@@ -394,7 +417,7 @@ function addBones(groups, pivots, color) {
 }
 
 function puppetImage(piece) {
-  const href = `assets/puppet/${piece.file}?v=9`;
+  const href = `assets/puppet/${piece.file}?v=11`;
   const image = el("image", {
     x: String(piece.x),
     y: String(piece.y),
@@ -416,21 +439,25 @@ function applyFrame() {
   const farSide = nearSide === "right" ? "left" : "right";
   const nearT = state.walkT;
   const farT = state.walkT + 0.5;
-  poseLimb(rig.groups, boneAngles(pose, nearSide, nearT), rig.pivots);
-  poseLimb(rig.far, boneAngles(pose, farSide, farT), rig.pivots);
+  const nearAngles = boneAngles(pose, nearSide, nearT);
+  const farAngles = boneAngles(pose, farSide, farT);
+  poseLimb(rig.groups, nearAngles, rig.pivots, rig.caps.nearElbow, rig.caps.nearKnee);
+  poseLimb(rig.far, farAngles, rig.pivots, rig.caps.farElbow, rig.caps.farKnee);
   const sway = trunkSway(pose);
   const hip = rig.pivots.hip;
   rig.groups.trunk.setAttribute(
     "transform",
     `translate(${hip[0]} ${hip[1]}) rotate(${sway}) translate(${-hip[0]} ${-hip[1]})`,
   );
-  rig.world.setAttribute("transform", `translate(0 ${bodyBob(state.walkT).toFixed(2)})`);
+  const lowest = Math.max(soleY(nearAngles), soleY(farAngles));
+  const plant = GROUND_Y - lowest;
+  rig.world.setAttribute("transform", `translate(0 ${plant.toFixed(2)})`);
   rig.nearLeg.setAttribute("transform", `translate(0 ${(-hike[nearSide]).toFixed(2)})`);
   rig.farLeg.setAttribute("transform", `translate(0 ${(-hike[farSide]).toFixed(2)})`);
   paintWorking(pose, nearSide);
 }
 
-function poseLimb(groups, angles, pivots) {
+function poseLimb(groups, angles, pivots, elbowCap, kneeCap) {
   const hip = pivots.hip;
   const knee = pivots.knee;
   const ankle = pivots.ankle;
@@ -441,6 +468,18 @@ function poseLimb(groups, angles, pivots) {
   groups.foot.setAttribute("transform", chain([[hip, angles.hip], [knee, angles.knee], [ankle, angles.ankle]]));
   groups["upper-arm"].setAttribute("transform", chain([[shoulder, angles.shoulder]]));
   groups.forearm.setAttribute("transform", chain([[shoulder, angles.shoulder], [elbow, angles.elbow]]));
+  if (kneeCap) {
+    kneeCap.setAttribute(
+      "transform",
+      `${chain([[hip, angles.hip]])} translate(${knee[0]} ${knee[1]}) scale(1.45) translate(${-knee[0]} ${-knee[1]})`,
+    );
+  }
+  if (elbowCap) {
+    elbowCap.setAttribute(
+      "transform",
+      `${chain([[shoulder, angles.shoulder]])} translate(${elbow[0]} ${elbow[1]}) scale(1.55) translate(${-elbow[0]} ${-elbow[1]})`,
+    );
+  }
 }
 
 function chain(steps) {

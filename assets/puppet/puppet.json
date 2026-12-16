@@ -32,14 +32,14 @@
           "x": 354,
           "y": 14,
           "w": 167,
-          "h": 745,
+          "h": 673,
           "file": "side-base-trunk.png"
         },
         "far": {
           "x": 354,
           "y": 14,
           "w": 167,
-          "h": 745,
+          "h": 673,
           "file": "side-base-trunk-far.png"
         }
       },
@@ -48,30 +48,30 @@
           "x": 353,
           "y": 14,
           "w": 169,
-          "h": 520,
+          "h": 472,
           "file": "side-base-upper-arm.png"
         },
         "far": {
           "x": 353,
           "y": 14,
           "w": 169,
-          "h": 520,
+          "h": 472,
           "file": "side-base-upper-arm-far.png"
         }
       },
       "forearm": {
         "near": {
           "x": 377,
-          "y": 342,
-          "w": 113,
-          "h": 329,
+          "y": 390,
+          "w": 114,
+          "h": 281,
           "file": "side-base-forearm.png"
         },
         "far": {
           "x": 377,
-          "y": 342,
-          "w": 113,
-          "h": 329,
+          "y": 390,
+          "w": 114,
+          "h": 281,
           "file": "side-base-forearm-far.png"
         }
       },
@@ -80,47 +80,113 @@
           "x": 388,
           "y": 533,
           "w": 129,
-          "h": 327,
+          "h": 300,
           "file": "side-base-thigh.png"
         },
         "far": {
           "x": 388,
           "y": 533,
           "w": 129,
-          "h": 327,
+          "h": 300,
           "file": "side-base-thigh-far.png"
         }
       },
       "shank": {
         "near": {
-          "x": 366,
-          "y": 688,
-          "w": 141,
-          "h": 366,
+          "x": 406,
+          "y": 736,
+          "w": 101,
+          "h": 315,
           "file": "side-base-shank.png"
         },
         "far": {
-          "x": 366,
-          "y": 688,
-          "w": 141,
-          "h": 366,
+          "x": 406,
+          "y": 736,
+          "w": 101,
+          "h": 315,
           "file": "side-base-shank-far.png"
         }
       },
       "foot": {
         "near": {
           "x": 347,
-          "y": 950,
+          "y": 974,
           "w": 151,
-          "h": 156,
+          "h": 132,
           "file": "side-base-foot.png"
         },
         "far": {
           "x": 347,
-          "y": 950,
+          "y": 974,
           "w": 151,
-          "h": 156,
+          "h": 132,
           "file": "side-base-foot-far.png"
+        }
+      },
+      "caps": {
+        "shoulder": {
+          "near": {
+            "x": 392,
+            "y": 190,
+            "w": 116,
+            "h": 121,
+            "file": "side-base-cap-shoulder.png"
+          },
+          "far": {
+            "x": 392,
+            "y": 190,
+            "w": 116,
+            "h": 121,
+            "file": "side-base-cap-shoulder-far.png"
+          }
+        },
+        "elbow": {
+          "near": {
+            "x": 392,
+            "y": 372,
+            "w": 112,
+            "h": 133,
+            "file": "side-base-cap-elbow.png"
+          },
+          "far": {
+            "x": 392,
+            "y": 372,
+            "w": 112,
+            "h": 133,
+            "file": "side-base-cap-elbow-far.png"
+          }
+        },
+        "hip": {
+          "near": {
+            "x": 381,
+            "y": 506,
+            "w": 136,
+            "h": 197,
+            "file": "side-base-cap-hip.png"
+          },
+          "far": {
+            "x": 381,
+            "y": 506,
+            "w": 136,
+            "h": 197,
+            "file": "side-base-cap-hip-far.png"
+          }
+        },
+        "knee": {
+          "near": {
+            "x": 406,
+            "y": 716,
+            "w": 98,
+            "h": 137,
+            "file": "side-base-cap-knee.png"
+          },
+          "far": {
+            "x": 406,
+            "y": 716,
+            "w": 98,
+            "h": 137,
+            "file": "side-base-cap-knee-far.png"
+          }
         }
       }
     },
@@ -130,14 +196,14 @@
           "x": 351,
           "y": 6,
           "w": 168,
-          "h": 753,
+          "h": 681,
           "file": "side-muscles-trunk.png"
         },
         "far": {
           "x": 351,
           "y": 6,
           "w": 168,
-          "h": 753,
+          "h": 681,
           "file": "side-muscles-trunk-far.png"
         }
       },
@@ -145,80 +211,146 @@
         "near": {
           "x": 350,
           "y": 10,
-          "w": 168,
-          "h": 524,
+          "w": 164,
+          "h": 476,
           "file": "side-muscles-upper-arm.png"
         },
         "far": {
           "x": 350,
           "y": 10,
-          "w": 168,
-          "h": 524,
+          "w": 164,
+          "h": 476,
           "file": "side-muscles-upper-arm-far.png"
         }
       },
       "forearm": {
         "near": {
           "x": 376,
-          "y": 342,
-          "w": 114,
-          "h": 329,
+          "y": 390,
+          "w": 142,
+          "h": 281,
           "file": "side-muscles-forearm.png"
         },
         "far": {
           "x": 376,
-          "y": 342,
-          "w": 114,
-          "h": 329,
+          "y": 390,
+          "w": 142,
+          "h": 281,
           "file": "side-muscles-forearm-far.png"
         }
       },
       "thigh": {
         "near": {
           "x": 387,
-          "y": 548,
+          "y": 536,
           "w": 134,
-          "h": 312,
+          "h": 297,
           "file": "side-muscles-thigh.png"
         },
         "far": {
           "x": 387,
-          "y": 548,
+          "y": 536,
           "w": 134,
-          "h": 312,
+          "h": 297,
           "file": "side-muscles-thigh-far.png"
         }
       },
       "shank": {
         "near": {
-          "x": 363,
-          "y": 688,
-          "w": 150,
-          "h": 366,
+          "x": 405,
+          "y": 736,
+          "w": 108,
+          "h": 315,
           "file": "side-muscles-shank.png"
         },
         "far": {
-          "x": 363,
-          "y": 688,
-          "w": 150,
-          "h": 366,
+          "x": 405,
+          "y": 736,
+          "w": 108,
+          "h": 315,
           "file": "side-muscles-shank-far.png"
         }
       },
       "foot": {
         "near": {
           "x": 343,
-          "y": 950,
+          "y": 974,
           "w": 163,
-          "h": 156,
+          "h": 132,
           "file": "side-muscles-foot.png"
         },
         "far": {
           "x": 343,
-          "y": 950,
+          "y": 974,
           "w": 163,
-          "h": 156,
+          "h": 132,
           "file": "side-muscles-foot-far.png"
+        }
+      },
+      "caps": {
+        "shoulder": {
+          "near": {
+            "x": 392,
+            "y": 190,
+            "w": 120,
+            "h": 121,
+            "file": "side-muscles-cap-shoulder.png"
+          },
+          "far": {
+            "x": 392,
+            "y": 190,
+            "w": 120,
+            "h": 121,
+            "file": "side-muscles-cap-shoulder-far.png"
+          }
+        },
+        "elbow": {
+          "near": {
+            "x": 392,
+            "y": 372,
+            "w": 111,
+            "h": 133,
+            "file": "side-muscles-cap-elbow.png"
+          },
+          "far": {
+            "x": 392,
+            "y": 372,
+            "w": 111,
+            "h": 133,
+            "file": "side-muscles-cap-elbow-far.png"
+          }
+        },
+        "hip": {
+          "near": {
+            "x": 376,
+            "y": 506,
+            "w": 145,
+            "h": 197,
+            "file": "side-muscles-cap-hip.png"
+          },
+          "far": {
+            "x": 376,
+            "y": 506,
+            "w": 145,
+            "h": 197,
+            "file": "side-muscles-cap-hip-far.png"
+          }
+        },
+        "knee": {
+          "near": {
+            "x": 406,
+            "y": 716,
+            "w": 101,
+            "h": 137,
+            "file": "side-muscles-cap-knee.png"
+          },
+          "far": {
+            "x": 406,
+            "y": 716,
+            "w": 101,
+            "h": 137,
+            "file": "side-muscles-cap-knee-far.png"
+          }
         }
       }
     }

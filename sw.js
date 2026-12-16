@@ -1,4 +1,4 @@
-const CACHE = "body-map-v9";
+const CACHE = "body-map-v11";
 const SHELL = [
   "./",
   "./index.html",
@@ -7,12 +7,12 @@ const SHELL = [
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
-  "./js/app.js?v=9",
+  "./js/app.js?v=11",
   "./js/muscles.js",
   "./js/model.js",
   "./js/records.js",
   "./js/walk.js",
-  "./js/plates.js?v=9",
+  "./js/plates.js?v=11",
   "./assets/puppet/puppet.json",
   "./assets/puppet/occupancy.png",
   "./assets/plates/front-base.png",
@@ -45,6 +45,22 @@ const SHELL = [
   "./assets/puppet/side-muscles-thigh-far.png",
   "./assets/puppet/side-muscles-shank-far.png",
   "./assets/puppet/side-muscles-foot-far.png",
+  "./assets/puppet/side-base-cap-shoulder.png",
+  "./assets/puppet/side-base-cap-shoulder-far.png",
+  "./assets/puppet/side-base-cap-elbow.png",
+  "./assets/puppet/side-base-cap-elbow-far.png",
+  "./assets/puppet/side-base-cap-hip.png",
+  "./assets/puppet/side-base-cap-hip-far.png",
+  "./assets/puppet/side-base-cap-knee.png",
+  "./assets/puppet/side-base-cap-knee-far.png",
+  "./assets/puppet/side-muscles-cap-shoulder.png",
+  "./assets/puppet/side-muscles-cap-shoulder-far.png",
+  "./assets/puppet/side-muscles-cap-elbow.png",
+  "./assets/puppet/side-muscles-cap-elbow-far.png",
+  "./assets/puppet/side-muscles-cap-hip.png",
+  "./assets/puppet/side-muscles-cap-hip-far.png",
+  "./assets/puppet/side-muscles-cap-knee.png",
+  "./assets/puppet/side-muscles-cap-knee-far.png",
 ];
 
 self.addEventListener("install", (event) => {

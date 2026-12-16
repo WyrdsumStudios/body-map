@@ -90,29 +90,62 @@ export function muscleWorking(id, sample) {
   return false;
 }
 
+const HIP = [456, 604];
+const KNEE = [450, 784];
+const ANKLE = [462, 1012];
+
+/** The sole sits on this plate row. The body drops so the stance foot meets it. */
+export const GROUND_Y = 1108;
+
 /**
  * SVG degrees. Positive rotation swings a hanging bone toward the face.
- * The paper limbs can't show the full clinical range without a gap at the
- * joint, so the pose is drawn a little smaller than the model degrees.
  * Stiffness is already in `pose`, so a shorter back swing stays shorter.
+ * Knee flexion stays near 34° while the thigh is still behind, so the heel
+ * lifts a little at toe-off, then rises to about 60° once the thigh is through.
  */
 export function boneAngles(pose, side, t) {
-  const hip = (pose[`hip.${side}.flexion`] || 0) * 0.7;
-  const knee = (pose[`knee.${side}.flexion`] || 0) * 0.62;
-  const ankle = (pose[`ankle.${side}.dorsiflexion`] || 0) * 0.7;
-  const shoulder = -hip * 0.85;
-  const elbow = 24 + Math.sin(t * Math.PI * 2) * 6;
-  return {
-    hip,
-    knee: -knee,
-    ankle,
-    shoulder,
-    elbow: -elbow,
-  };
+  let hip = pose[`hip.${side}.flexion`] || 0;
+  let knee = pose[`knee.${side}.flexion`] || 0;
+  const ankle = pose[`ankle.${side}.dorsiflexion`] || 0;
+  const through = clamp((hip + 4) / 16, 0, 1);
+  const kneeCap = 34 + through * 28;
+  knee = Math.min(Math.max(knee, 6), kneeCap);
+  hip *= 0.86;
+  const hipSvg = hip;
+  const kneeSvg = -knee;
+  // Stance sole stays level with the ground. Swing keeps the model's ankle.
+  const flatAnkle = -(hipSvg + kneeSvg);
+  const modelAnkle = ankle * 0.55;
+  const ankleSvg = flatAnkle * (1 - through) + modelAnkle * through;
+  const shoulder = -hipSvg * 0.78;
+  const elbow = -(20 + Math.sin(t * Math.PI * 2) * 4);
+  return { hip: hipSvg, knee: kneeSvg, ankle: ankleSvg, shoulder, elbow };
 }
 
-export function bodyBob(t) {
-  return Math.cos(t * Math.PI * 4) * 5;
+/** Lowest sole sample after the leg rotations, in plate pixels. */
+export function soleY(angles) {
+  const samples = [[498, 1092], [456, 1102], [408, 1096]];
+  let lowest = 0;
+  for (const sample of samples) {
+    let point = rotateAround(sample, ANKLE, angles.ankle);
+    point = rotateAround(point, KNEE, angles.knee);
+    point = rotateAround(point, HIP, angles.hip);
+    if (point[1] > lowest) lowest = point[1];
+  }
+  return lowest;
+}
+
+function rotateAround(point, pivot, degrees) {
+  const rad = (degrees * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const x = point[0] - pivot[0];
+  const y = point[1] - pivot[1];
+  return [pivot[0] + x * cos - y * sin, pivot[1] + x * sin + y * cos];
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
 }
 
 export function trunkSway(pose) {

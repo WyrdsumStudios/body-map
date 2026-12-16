@@ -32,7 +32,9 @@ PIVOTS = {
 }
 
 # How much of the original drawing each bone keeps around its joint.
-DISK = {"shoulder": 44, "elbow": 34, "hip": 50, "knee": 38, "ankle": 30}
+DISK = {"shoulder": 50, "elbow": 36, "hip": 62, "knee": 42, "ankle": 32}
+# Round patches of the original plate, drawn over the bend so the notch closes.
+CAP = {"shoulder": 58, "elbow": 64, "hip": 96, "knee": 66}
 
 # The hanging arm, shoulder through fingertips. Front of the body is smaller x.
 # The arm only. The breast, the serratus and the belly stay on the trunk.
@@ -147,13 +149,14 @@ def cut(image, mask):
     return out
 
 
-def darken(image, factor=0.74):
+def darken(image):
+    """Same pastel, about 12% deeper, so the far side is the body and not a shadow."""
     out = image.copy()
-    rgb = out[:, :, :3].astype(np.float32) * factor
-    # A cool shift so the far side reads as farther away, still pastel.
-    rgb[:, :, 0] = np.minimum(255, rgb[:, :, 0] * 1.04)
-    rgb[:, :, 2] = rgb[:, :, 2] * 0.94
-    out[:, :, :3] = rgb.astype(np.uint8)
+    rgb = out[:, :, :3].astype(np.float32)
+    gray = rgb.mean(axis=2, keepdims=True)
+    rgb = rgb * 0.90 + gray * 0.05
+    rgb *= 0.94
+    out[:, :, :3] = np.clip(rgb, 0, 255).astype(np.uint8)
     return out
 
 
@@ -232,15 +235,17 @@ def segments_for(body):
 
     # Each bone keeps a long piece of its neighbour. A short disk opens a
     # hole once the limb swings; the shared stretch stays covered.
-    upper = across(upper, arm, shoulder[1] - 24, elbow[1] + 90)
-    forearm = across(forearm, arm, elbow[1] - 90, elbow[1] + 24)
-    thigh = across(thigh, leg, hip[1] - 110, knee[1] + 70)
-    shank = across(shank, leg, knee[1] - 90, ankle[1] + 36)
-    foot = across(foot, leg, ankle[1] - 56, ankle[1] + 16)
-    # Keep the arm on the trunk as well as on the bones, down to the wrist,
-    # so the forearm can swing without opening a window in the belly.
-    trunk = across(trunk, arm, shoulder[1] - 16, 580)
-    trunk = across(trunk, leg, hip[1] - 36, hip[1] + 150)
+    # A short shared band, plus the round caps drawn on top in the app.
+    # A long band swings a chunk of the neighbour off the joint.
+    upper = across(upper, arm, elbow[1] - 10, elbow[1] + 42)
+    forearm = across(forearm, arm, elbow[1] - 42, elbow[1] + 10)
+    thigh = across(thigh, leg, hip[1] - 18, knee[1] + 34)
+    shank = across(shank, leg, knee[1] - 42, ankle[1] + 18)
+    foot = across(foot, leg, ankle[1] - 30, ankle[1] + 8)
+    # The trunk keeps the top of the thigh. It does not keep the arm:
+    # a copy of the arm on the torso hides the far upper arm and leaves
+    # the far hand looking detached at the hip.
+    trunk = across(trunk, leg, hip[1] - 12, hip[1] + 78)
 
     # A few pixels of overlap along the cut, still inside the body.
     upper = grow(upper, body, 4)
@@ -314,6 +319,19 @@ def main():
             far_box = {**box, "file": f"side-{layer}-{name}-far.png"}
             layer_info[name] = {"near": box, "far": far_box}
             print(f"{layer:8} {name:12} {int((mask > 0).sum()):6} px  {w}x{h}")
+        caps = {}
+        for joint, radius in CAP.items():
+            cap_mask = np.zeros((H, W), np.uint8)
+            disk(cap_mask, PIVOTS[joint], radius)
+            cap_mask = cv2.bitwise_and(cap_mask, body)
+            cap_image = cut(image, cap_mask)
+            x, y, w, h = bbox(cap_mask)
+            crop = cap_image[y:y + h, x:x + w]
+            cv2.imwrite(str(OUT / f"side-{layer}-cap-{joint}.png"), crop)
+            cv2.imwrite(str(OUT / f"side-{layer}-cap-{joint}-far.png"), darken(crop))
+            box = {"x": x, "y": y, "w": w, "h": h, "file": f"side-{layer}-cap-{joint}.png"}
+            caps[joint] = {"near": box, "far": {**box, "file": f"side-{layer}-cap-{joint}-far.png"}}
+        layer_info["caps"] = caps
         manifest["layers"][layer] = layer_info
         if layer == "muscles":
             # Hit targets follow the bone itself, not the joint overlap.
