@@ -1,10 +1,21 @@
-import { PLATES } from "./plates.js?v=7";
+import { PLATES } from "./plates.js?v=9";
 import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
-import { statesFromRecords } from "./records.js";
+import { createRecord, statesFromRecords } from "./records.js";
 import { MUSCLES } from "./muscles.js";
+import { bodyBob, boneAngles, changeLines, DEFAULT_STRIDE_MS, gaitPose, muscleWorking, trunkSway } from "./walk.js";
 
 const NS = "http://www.w3.org/2000/svg";
+
+const SEGMENT = { 1: "trunk", 2: "upper-arm", 3: "forearm", 4: "thigh", 5: "shank", 6: "foot" };
+// These sit under the hanging hand on the plate, so the occupancy map
+// would pin them to the forearm. They belong to the hip and the trunk.
+const SEGMENT_OVERRIDE = {
+  "tensor-fasciae-latae": "thigh",
+  "gluteus-medius": "thigh",
+  "quadratus-lumborum": "trunk",
+};
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const state = {
   layer: "muscles",
@@ -12,7 +23,19 @@ const state = {
   facing: "right",
   selected: null,
   listOpen: window.matchMedia("(min-width: 960px)").matches,
+  walk: false,
+  playing: false,
+  strideMs: DEFAULT_STRIDE_MS,
+  walkT: 0,
+  frozen: false,
+  records: [],
 };
+
+let puppet = null;
+let occupancy = null;
+let rig = null;
+let raf = 0;
+let lastTick = 0;
 
 const figureHost = document.getElementById("figure");
 const detailHost = document.getElementById("detail");
@@ -25,6 +48,7 @@ restore();
 bindControls();
 bindServiceWorker();
 checkModel();
+loadPuppet();
 render();
 
 function restore() {
@@ -33,6 +57,7 @@ function restore() {
     if (saved.layer === "base" || saved.layer === "muscles") state.layer = saved.layer;
     if (saved.view === "front" || saved.view === "side" || saved.view === "back") state.view = saved.view;
     if (saved.facing === "left" || saved.facing === "right") state.facing = saved.facing;
+    if (Array.isArray(saved.records)) state.records = saved.records.map((record) => createRecord(record));
   } catch {
     /* private mode */
   }
@@ -42,13 +67,43 @@ function restore() {
     state.view = params.get("view");
   }
   if (params.get("facing") === "left" || params.get("facing") === "right") state.facing = params.get("facing");
+  if (params.has("marks")) {
+    state.records = params
+      .get("marks")
+      .split(",")
+      .filter(Boolean)
+      .map((item) => {
+        const [muscleId, kind, intensity] = item.split(":");
+        return createRecord({ muscleId, kind, intensity: intensity || 3 });
+      });
+  }
+  if (params.get("walk") === "1") {
+    state.walk = true;
+    state.view = "side";
+  }
+  if (params.has("t")) {
+    state.walk = true;
+    state.view = "side";
+    state.walkT = Number(params.get("t")) || 0;
+    state.frozen = true;
+  }
+  if (params.get("play") === "1" && !reduceMotion.matches && !state.frozen) {
+    state.walk = true;
+    state.playing = true;
+    state.view = "side";
+  }
 }
 
 function persist() {
   try {
     localStorage.setItem(
       "body-map-ui",
-      JSON.stringify({ layer: state.layer, view: state.view, facing: state.facing }),
+      JSON.stringify({
+        layer: state.layer,
+        view: state.view,
+        facing: state.facing,
+        records: state.records,
+      }),
     );
   } catch {
     /* private mode */
@@ -66,6 +121,10 @@ function bindControls() {
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       state.view = button.dataset.view;
+      if (state.view !== "side" && state.playing) {
+        state.playing = false;
+        stopLoop();
+      }
       persist();
       render();
     });
@@ -76,6 +135,32 @@ function bindControls() {
       persist();
       render();
     });
+  });
+  document.getElementById("walk-toggle").addEventListener("click", () => {
+    if (state.playing) {
+      state.playing = false;
+      stopLoop();
+      render();
+      return;
+    }
+    state.walk = true;
+    state.playing = true;
+    if (state.view !== "side") {
+      state.view = "side";
+      persist();
+    }
+    render();
+    startLoop();
+  });
+  document.getElementById("stride").addEventListener("input", (event) => {
+    state.strideMs = Number(event.target.value) * 1000;
+    const read = document.getElementById("stride-readout");
+    read.textContent = `${Number(event.target.value).toFixed(1)} s`;
+  });
+  detailHost.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-mark]");
+    if (!button || !state.selected) return;
+    setMark(state.selected, button.dataset.mark);
   });
   listToggle.addEventListener("click", () => {
     state.listOpen = !state.listOpen;
@@ -100,8 +185,14 @@ function render() {
   syncPressed("[data-view]", state.view, "view");
   syncPressed("[data-facing]", state.facing, "facing");
   sideToggle.hidden = state.view !== "side";
+  const walkButton = document.getElementById("walk-toggle");
+  walkButton.setAttribute("aria-pressed", String(state.playing));
+  walkButton.textContent = state.playing ? "Pause" : "Walk";
+  const speed = document.getElementById("walk-speed");
+  speed.hidden = !(state.walk && state.view === "side");
   viewLabel.textContent = viewTitle();
   drawFigure();
+  renderNote();
   renderDetail();
   renderList();
 }
@@ -124,7 +215,8 @@ function activeMuscles() {
 }
 
 function drawFigure() {
-  drawPlate(PLATES[state.view]);
+  if (state.walk && state.view === "side" && puppet) drawPuppet();
+  else drawPlate(PLATES[state.view]);
 }
 
 function drawPlate(plate) {
@@ -174,7 +266,275 @@ function drawPlate(plate) {
     onFigurePointer(event);
   });
   figureHost.replaceChildren(svg);
+  rig = null;
   paintSelection();
+}
+
+function drawPuppet() {
+  const plate = PLATES.side;
+  const [, , boxW, boxH] = plate.viewBox.split(" ");
+  const svg = el("svg", {
+    viewBox: plate.viewBox,
+    width: boxW,
+    height: boxH,
+    preserveAspectRatio: "xMidYMid meet",
+    class: "figure-svg",
+    role: "img",
+    "aria-label": `${viewTitle()} view, walking`,
+  });
+  if (state.playing && !reduceMotion.matches) svg.classList.add("is-playing");
+  const root = el("g");
+  if (state.facing === "left") root.setAttribute("transform", `translate(${boxW} 0) scale(-1 1)`);
+  svg.appendChild(root);
+
+  const layer = puppet.layers[state.layer] || puppet.layers.muscles;
+  const pivots = puppet.pivots;
+  const groups = {
+    trunk: el("g"),
+    "upper-arm": el("g"),
+    forearm: el("g"),
+    thigh: el("g"),
+    shank: el("g"),
+    foot: el("g"),
+  };
+  const far = {
+    "upper-arm": el("g"),
+    forearm: el("g"),
+    thigh: el("g"),
+    shank: el("g"),
+    foot: el("g"),
+  };
+
+  const world = el("g");
+  const farLeg = el("g");
+  const farArm = el("g");
+  const nearLeg = el("g");
+  const nearArm = el("g");
+  farLeg.append(far.thigh, far.shank, far.foot);
+  farArm.append(far["upper-arm"], far.forearm);
+  nearLeg.append(groups.thigh, groups.shank, groups.foot);
+  nearArm.append(groups["upper-arm"], groups.forearm);
+  world.append(farLeg, farArm, groups.trunk, nearLeg, nearArm);
+  root.appendChild(world);
+
+  addBones(groups, pivots, "#e7d2cb");
+  addBones(far, pivots, "#c9b4ae");
+  for (const name of Object.keys(groups)) {
+    groups[name].appendChild(puppetImage(layer[name].near));
+  }
+  for (const name of Object.keys(far)) {
+    far[name].appendChild(puppetImage(layer[name].far));
+  }
+
+  const hits = el("g", { class: "plate-hits" });
+  root.appendChild(hits);
+  const paths = plate.muscles.map((muscle) => muscleShape(muscle));
+  for (const path of paths) hits.appendChild(path);
+
+  const shadow = el("g", { class: "ground" });
+  shadow.appendChild(el("ellipse", {
+    cx: "456",
+    cy: "1124",
+    rx: "78",
+    ry: "7",
+    fill: "rgba(120, 86, 74, 0.16)",
+  }));
+  shadow.appendChild(el("line", {
+    x1: "390",
+    y1: "1124",
+    x2: "524",
+    y2: "1124",
+    stroke: "rgba(120, 86, 74, 0.35)",
+    "stroke-width": "2",
+    "stroke-linecap": "round",
+  }));
+  svg.appendChild(shadow);
+
+  for (const label of plate.labels) {
+    const text = el("text", { class: "side-mark", x: label.x, y: label.y });
+    text.textContent = state.facing === "left" ? "L" : label.text;
+    svg.appendChild(text);
+  }
+
+  svg.addEventListener("click", onFigurePointer);
+  svg.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    onFigurePointer(event);
+  });
+  figureHost.replaceChildren(svg);
+  for (const path of paths) {
+    const box = path.getBBox();
+    const key = path.getAttribute("data-id").replace(/^[lr]-/, "");
+    const segment = SEGMENT_OVERRIDE[key] || segmentAt(box.x + box.width / 2, box.y + box.height / 2);
+    (groups[segment] || groups.trunk).appendChild(path);
+  }
+  rig = { world, groups, far, farLeg, nearLeg, pivots, svg };
+  applyFrame();
+  paintSelection();
+}
+
+function addBones(groups, pivots, color) {
+  const line = (a, b, width) => el("line", {
+    x1: String(a[0]),
+    y1: String(a[1]),
+    x2: String(b[0]),
+    y2: String(b[1]),
+    stroke: color,
+    "stroke-width": String(width),
+    "stroke-linecap": "round",
+    "pointer-events": "none",
+  });
+  // Under the artwork, so a bend shows skin instead of a hole.
+  groups.thigh.prepend(line(pivots.hip, pivots.knee, 70));
+  groups.shank.prepend(line(pivots.knee, pivots.ankle, 52));
+  groups.foot.prepend(line(pivots.ankle, [420, 1090], 36));
+  groups["upper-arm"].prepend(line(pivots.shoulder, pivots.elbow, 46));
+  groups.forearm.prepend(line(pivots.elbow, [424, 640], 36));
+}
+
+function puppetImage(piece) {
+  const href = `assets/puppet/${piece.file}?v=9`;
+  const image = el("image", {
+    x: String(piece.x),
+    y: String(piece.y),
+    width: String(piece.w),
+    height: String(piece.h),
+    preserveAspectRatio: "xMidYMid meet",
+  });
+  image.setAttribute("href", href);
+  image.setAttributeNS("http://www.w3.org/1999/xlink", "href", href);
+  image.setAttribute("pointer-events", "none");
+  return image;
+}
+
+function applyFrame() {
+  if (!rig) return;
+  const states = markStates();
+  const { pose, hike } = gaitPose(state.walkT, states);
+  const nearSide = state.facing === "left" ? "left" : "right";
+  const farSide = nearSide === "right" ? "left" : "right";
+  const nearT = state.walkT;
+  const farT = state.walkT + 0.5;
+  poseLimb(rig.groups, boneAngles(pose, nearSide, nearT), rig.pivots);
+  poseLimb(rig.far, boneAngles(pose, farSide, farT), rig.pivots);
+  const sway = trunkSway(pose);
+  const hip = rig.pivots.hip;
+  rig.groups.trunk.setAttribute(
+    "transform",
+    `translate(${hip[0]} ${hip[1]}) rotate(${sway}) translate(${-hip[0]} ${-hip[1]})`,
+  );
+  rig.world.setAttribute("transform", `translate(0 ${bodyBob(state.walkT).toFixed(2)})`);
+  rig.nearLeg.setAttribute("transform", `translate(0 ${(-hike[nearSide]).toFixed(2)})`);
+  rig.farLeg.setAttribute("transform", `translate(0 ${(-hike[farSide]).toFixed(2)})`);
+  paintWorking(pose, nearSide);
+}
+
+function poseLimb(groups, angles, pivots) {
+  const hip = pivots.hip;
+  const knee = pivots.knee;
+  const ankle = pivots.ankle;
+  const shoulder = pivots.shoulder;
+  const elbow = pivots.elbow;
+  groups.thigh.setAttribute("transform", chain([[hip, angles.hip]]));
+  groups.shank.setAttribute("transform", chain([[hip, angles.hip], [knee, angles.knee]]));
+  groups.foot.setAttribute("transform", chain([[hip, angles.hip], [knee, angles.knee], [ankle, angles.ankle]]));
+  groups["upper-arm"].setAttribute("transform", chain([[shoulder, angles.shoulder]]));
+  groups.forearm.setAttribute("transform", chain([[shoulder, angles.shoulder], [elbow, angles.elbow]]));
+}
+
+function chain(steps) {
+  return steps
+    .map(([pivot, angle]) => `translate(${pivot[0]} ${pivot[1]}) rotate(${angle.toFixed(2)}) translate(${-pivot[0]} ${-pivot[1]})`)
+    .join(" ");
+}
+
+function paintWorking(pose, nearSide) {
+  const sample = {
+    hip: pose[`hip.${nearSide}.flexion`],
+    knee: pose[`knee.${nearSide}.flexion`],
+    ankle: pose[`ankle.${nearSide}.dorsiflexion`],
+  };
+  figureHost.querySelectorAll(".muscle").forEach((path) => {
+    const id = resolvedId(path.getAttribute("data-id"));
+    const marked = markStates()[id];
+    const working = marked && muscleWorking(id, sample);
+    path.classList.toggle("is-working", Boolean(working));
+  });
+}
+
+function segmentAt(x, y) {
+  if (!occupancy) return "trunk";
+  const ix = Math.max(0, Math.min(863, Math.round(x)));
+  const iy = Math.max(0, Math.min(1151, Math.round(y)));
+  const code = occupancy[(iy * 864 + ix) * 4];
+  return SEGMENT[code] || "trunk";
+}
+
+function startLoop() {
+  if (!state.playing || state.frozen) return;
+  stopLoop();
+  lastTick = 0;
+  raf = requestAnimationFrame(tick);
+}
+
+function stopLoop() {
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0;
+}
+
+function tick(now) {
+  if (!state.playing) return;
+  if (!lastTick) lastTick = now;
+  const dt = Math.min(48, now - lastTick);
+  lastTick = now;
+  state.walkT = (state.walkT + dt / state.strideMs) % 1;
+  applyFrame();
+  raf = requestAnimationFrame(tick);
+}
+
+function markStates() {
+  return statesFromRecords(state.records);
+}
+
+function setMark(id, kind) {
+  state.records = state.records.filter((record) => record.muscleId !== id);
+  if (kind === "stiff" || kind === "sore") {
+    state.records.push(createRecord({ muscleId: id, kind, intensity: 3 }));
+  }
+  persist();
+  renderDetail();
+  renderNote();
+  renderList();
+  if (state.walk && state.view === "side") applyFrame();
+}
+
+function renderNote() {
+  const note = document.getElementById("walk-note");
+  const walking = state.walk && state.view === "side";
+  if (!walking) {
+    note.hidden = true;
+    note.replaceChildren();
+    return;
+  }
+  const lines = changeLines(markStates());
+  note.hidden = false;
+  note.replaceChildren();
+  const title = document.createElement("span");
+  title.className = "note-title";
+  title.textContent = "What's changing";
+  note.appendChild(title);
+  if (!lines.length) {
+    const easy = document.createElement("span");
+    easy.textContent = "Easy stride.";
+    note.appendChild(easy);
+    return;
+  }
+  for (const line of lines) {
+    const item = document.createElement("span");
+    item.textContent = line;
+    note.appendChild(item);
+  }
 }
 
 function appendForms(parent, spec, slot) {
@@ -254,11 +614,17 @@ function renderDetail() {
     return;
   }
   const move = moveLine(muscle);
+  const mark = markStates()[muscle.id];
   detailHost.innerHTML = `
     <p class="side-pill">${sideLabel(muscle.side)}</p>
     <h2>${escapeHtml(muscle.name)}</h2>
     <p class="action">${escapeHtml(muscle.action)}</p>
     ${move ? `<p class="move">${escapeHtml(move)}</p>` : ""}
+    <div class="mark-row" role="group" aria-label="How this muscle feels">
+      <button type="button" data-mark="stiff" aria-pressed="${mark && mark.kind === "stiff" ? "true" : "false"}">Stiff</button>
+      <button type="button" data-mark="sore" aria-pressed="${mark && mark.kind === "sore" ? "true" : "false"}">Sore</button>
+      <button type="button" data-mark="clear" ${mark ? "" : "hidden"}>Clear</button>
+    </div>
   `;
 }
 
@@ -361,6 +727,32 @@ function bindServiceWorker() {
  * must stop the right thigh from reaching the full back-swing.
  * Logs only if that contract breaks.
  */
+function loadPuppet() {
+  const image = new Image();
+  const ready = new Promise((resolve) => {
+    image.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 864;
+      canvas.height = 1152;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0);
+      occupancy = context.getImageData(0, 0, 864, 1152).data;
+      resolve();
+    };
+    image.onerror = () => resolve();
+  });
+  image.src = "assets/puppet/occupancy.png";
+  Promise.all([fetch("assets/puppet/puppet.json").then((response) => response.json()), ready])
+    .then(([data]) => {
+      puppet = data;
+      if (state.walk && state.view === "side") render();
+      if (state.playing) startLoop();
+    })
+    .catch(() => {
+      /* the standing plate stays up */
+    });
+}
+
 function checkModel() {
   const pose = walkPose(0.62);
   const states = statesFromRecords([
