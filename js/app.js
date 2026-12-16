@@ -1,4 +1,4 @@
-import { PLATES } from "./plates.js?v=6";
+import { PLATES } from "./plates.js?v=7";
 import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
 import { statesFromRecords } from "./records.js";
@@ -128,13 +128,16 @@ function drawFigure() {
 }
 
 function drawPlate(plate) {
+  const [, , boxW, boxH] = plate.viewBox.split(" ");
   const svg = el("svg", {
     viewBox: plate.viewBox,
+    width: boxW,
+    height: boxH,
+    preserveAspectRatio: "xMidYMid meet",
     class: "figure-svg",
     role: "img",
     "aria-label": `${viewTitle()} view of the body`,
   });
-  const [, , boxW, boxH] = plate.viewBox.split(" ");
   const root = el("g");
   if (state.view === "side" && state.facing === "left") {
     root.setAttribute("transform", `translate(${boxW} 0) scale(-1 1)`);

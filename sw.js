@@ -1,4 +1,4 @@
-const CACHE = "body-map-v6";
+const CACHE = "body-map-v7";
 const SHELL = [
   "./",
   "./index.html",
@@ -7,11 +7,11 @@ const SHELL = [
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
-  "./js/app.js?v=6",
+  "./js/app.js?v=7",
   "./js/muscles.js",
   "./js/model.js",
   "./js/records.js",
-  "./js/plates.js?v=6",
+  "./js/plates.js?v=7",
   "./assets/plates/front-base.png",
   "./assets/plates/front-muscles.png",
   "./assets/plates/side-base.png",

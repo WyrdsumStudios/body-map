@@ -169,6 +169,7 @@ h1 {
   height: 100%;
   max-width: 100%;
   max-height: min(78dvh, 920px);
+  aspect-ratio: 864 / 1152;
   touch-action: manipulation;
 }
 
