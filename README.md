@@ -22,7 +22,7 @@ Install it from the browser: Add to Home Screen on Android, or Install App in de
 - Each muscle is its own region, left and right separately
 - Soft, warm interface meant for a tablet and a laptop
 
-The front and back plates are recolored public-domain Gray’s Anatomy collages by Mikael Häggström. See [CREDITS.md](CREDITS.md). Hip flexors, quadratus lumborum, rhomboids, and the muscles under the base of the skull stay tappable where you can feel them.
+The front, side, and back plates are original illustrations made for this app. See [CREDITS.md](CREDITS.md). Hip flexors, quadratus lumborum, and the muscles under the base of the skull stay tappable where you can feel them.
 
 ## Later phases
 
@@ -34,7 +34,7 @@ The screen does not mark pain yet. The data for that is already split out:
 
 A tight hip flexor is described there as reducing hip extension (the leg swinging back). A one-sided mark is enough for a later walk to become asymmetric. Stretch demonstrations would be another layer on the same figure.
 
-`tools/build_figures.py` regenerates `js/figures.js` if the drawing changes.
+The figure on screen is the plate in `assets/plates/`. Hit regions live in `js/plates.js`.
 
 ## Deploy
 

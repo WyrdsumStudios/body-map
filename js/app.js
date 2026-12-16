@@ -1,20 +1,10 @@
-import { VIEWBOX, VIEWS } from "./figures.js?v=5";
-import { PLATES } from "./plates.js?v=5";
+import { PLATES } from "./plates.js?v=6";
 import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
 import { statesFromRecords } from "./records.js";
 import { MUSCLES } from "./muscles.js";
 
 const NS = "http://www.w3.org/2000/svg";
-const ARM_KEYS = new Set([
-  "deltoid",
-  "biceps-brachii",
-  "brachialis",
-  "triceps-brachii",
-  "brachioradialis",
-  "forearm-flexors",
-  "forearm-extensors",
-]);
 
 const state = {
   layer: "muscles",
@@ -130,99 +120,11 @@ function syncPressed(selector, value, attr) {
 }
 
 function activeMuscles() {
-  if (PLATES[state.view]) return PLATES[state.view].muscles;
-  return VIEWS[state.view].muscles;
+  return PLATES[state.view].muscles;
 }
 
 function drawFigure() {
-  if (PLATES[state.view]) {
-    drawPlate(PLATES[state.view]);
-    return;
-  }
-  const spec = VIEWS[state.view];
-  const svg = el("svg", {
-    viewBox: VIEWBOX,
-    class: "figure-svg",
-    role: "img",
-    "aria-label": `${viewTitle()} view of the body`,
-  });
-  const defs = el("defs");
-  defs.innerHTML = `
-    <linearGradient id="skin" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#F7E4D8"/>
-      <stop offset="0.55" stop-color="#F0D0C2"/>
-      <stop offset="1" stop-color="#E4BCAE"/>
-    </linearGradient>
-    <clipPath id="body-clip"><path d="${spec.body}"/></clipPath>
-    ${spec.arm ? `<clipPath id="arm-clip"><path d="${spec.arm}"/></clipPath>` : ""}
-  `;
-  svg.appendChild(defs);
-
-  const root = el("g");
-  if (state.view === "side" && state.facing === "left") {
-    root.setAttribute("transform", "translate(500 0) scale(-1 1)");
-  }
-  svg.appendChild(root);
-
-  root.appendChild(el("ellipse", {
-    cx: "250",
-    cy: "1004",
-    rx: "150",
-    ry: "12",
-    fill: "rgba(176, 132, 116, 0.16)",
-  }));
-  root.appendChild(el("path", { d: spec.body, class: "skin", fill: "url(#skin)" }));
-  if (spec.arm) root.appendChild(el("path", { d: spec.arm, class: "skin", fill: "url(#skin)" }));
-  appendForms(root, spec, "under");
-
-  if (state.layer === "muscles") {
-    const bodyMuscles = el("g", { "clip-path": "url(#body-clip)" });
-    const armMuscles = spec.arm ? el("g", { "clip-path": "url(#arm-clip)" }) : null;
-    for (const muscle of spec.muscles) {
-      const target = armMuscles && ARM_KEYS.has(muscle.key) ? armMuscles : bodyMuscles;
-      target.appendChild(muscleShape(muscle));
-      if (muscle.fibers && muscle.fibers.length) {
-        const clipId = `fib-${muscle.id}`;
-        const clip = el("clipPath", { id: clipId });
-        clip.appendChild(el("path", { d: muscle.d }));
-        svg.querySelector("defs").appendChild(clip);
-        const fibers = el("g", { "clip-path": `url(#${clipId})` });
-        for (const d of muscle.fibers) fibers.appendChild(el("path", { d, class: "fiber" }));
-        target.appendChild(fibers);
-      }
-      target.appendChild(muscleHit(muscle));
-    }
-    root.appendChild(bodyMuscles);
-    if (armMuscles) root.appendChild(armMuscles);
-    for (const d of spec.guides || []) {
-      root.appendChild(el("path", { d, class: "guide" }));
-    }
-  }
-  appendForms(root, spec, "over");
-
-  for (const d of spec.landmarks) root.appendChild(el("path", { d, class: "landmark" }));
-  spec.hair.forEach((d, index) => {
-    root.appendChild(el("path", { d, class: index ? "hair hair-dark" : "hair" }));
-  });
-  for (const part of spec.face) root.appendChild(el("path", { d: part.d, class: part.kind }));
-  root.appendChild(el("path", { d: spec.body, class: "outline" }));
-  if (spec.arm) root.appendChild(el("path", { d: spec.arm, class: "outline" }));
-
-  for (const label of spec.labels) {
-    const text = el("text", { class: "side-mark", x: label.x, y: label.y });
-    text.textContent = label.text;
-    root.appendChild(text);
-  }
-
-  svg.addEventListener("click", onFigurePointer);
-  svg.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    onFigurePointer(event);
-  });
-
-  figureHost.replaceChildren(svg);
-  paintSelection();
+  drawPlate(PLATES[state.view]);
 }
 
 function drawPlate(plate) {
@@ -233,6 +135,12 @@ function drawPlate(plate) {
     "aria-label": `${viewTitle()} view of the body`,
   });
   const [, , boxW, boxH] = plate.viewBox.split(" ");
+  const root = el("g");
+  if (state.view === "side" && state.facing === "left") {
+    root.setAttribute("transform", `translate(${boxW} 0) scale(-1 1)`);
+  }
+  svg.appendChild(root);
+
   const src = state.layer === "muscles" ? plate.muscle : plate.base;
   const image = el("image", {
     x: "0",
@@ -244,17 +152,15 @@ function drawPlate(plate) {
   image.setAttribute("href", src);
   image.setAttributeNS("http://www.w3.org/1999/xlink", "href", src);
   image.setAttribute("pointer-events", "none");
-  svg.appendChild(image);
+  root.appendChild(image);
 
-  if (state.layer === "muscles") {
-    const hits = el("g", { class: "plate-hits" });
-    for (const muscle of plate.muscles) hits.appendChild(muscleShape(muscle));
-    svg.appendChild(hits);
-  }
+  const hits = el("g", { class: "plate-hits" });
+  for (const muscle of plate.muscles) hits.appendChild(muscleShape(muscle));
+  root.appendChild(hits);
 
   for (const label of plate.labels) {
     const text = el("text", { class: "side-mark", x: label.x, y: label.y });
-    text.textContent = label.text;
+    text.textContent = state.view === "side" && state.facing === "left" ? "L" : label.text;
     svg.appendChild(text);
   }
 

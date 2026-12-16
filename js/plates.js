@@ -1,116 +1,169 @@
 /**
- * Front and back plates are recolored from public-domain Gray's Anatomy
- * collages by Mikael Häggström. Hit paths sit on those plates.
- * The side view stays in figures.js: a matching full-body lateral plate
- * is not in that set.
+ * Front, side, and back plates are original illustrations made for Body Map.
+ * Hit paths sit on the visible muscle, or where a deep muscle can be felt.
+ * The side plate is the right side; the app mirrors it for the left.
  */
-
-const FRONT_W = 780;
-const BACK_W = 655;
 
 function ring(points) {
   return `${points.map(([x, y], index) => `${index ? "L" : "M"}${x} ${y}`).join(" ")} Z`;
 }
 
-function mirrorX(points, width) {
-  return points.map(([x, y]) => [width - x, y]);
-}
-
-function pair(width, rightShapes) {
-  const muscles = [];
-  for (const [key, points] of Object.entries(rightShapes)) {
-    muscles.push({ id: `r-${key}`, key, d: ring(points) });
-    muscles.push({ id: `l-${key}`, key, d: ring(mirrorX(points, width)) });
-  }
-  return muscles;
-}
-
-function one(side, key, points) {
+function shape(side, key, points) {
   return { id: `${side}-${key}`, key, d: ring(points) };
 }
 
-// Body's right is the left half of the front plate (the figure faces us).
-const FRONT_RIGHT = {
-  "upper-trapezius": [[358, 168], [310, 186], [248, 228], [278, 258], [340, 228], [378, 196]],
-  sternocleidomastoid: [[346, 164], [372, 174], [362, 232], [342, 236], [334, 188]],
-  deltoid: [[236, 244], [176, 278], [154, 348], [198, 368], [236, 312], [262, 258]],
-  "pectoralis-major": [[268, 262], [372, 250], [388, 338], [342, 392], [276, 362], [248, 300]],
-  "serratus-anterior": [[246, 338], [292, 358], [286, 458], [244, 468], [228, 384]],
-  "rectus-abdominis": [[322, 382], [386, 376], [380, 568], [344, 598], [316, 548], [318, 428]],
-  "external-oblique": [[240, 368], [318, 398], [328, 568], [268, 628], [232, 528], [236, 420]],
-  iliopsoas: [[298, 588], [368, 604], [376, 698], [328, 718], [292, 652]],
-  "tensor-fasciae-latae": [[242, 598], [296, 616], [302, 708], [252, 716], [232, 652]],
-  sartorius: [[278, 618], [312, 642], [348, 900], [372, 1048], [346, 1058], [318, 910], [268, 662]],
-  "rectus-femoris": [[298, 700], [356, 734], [368, 1010], [318, 1052], [292, 900]],
-  "vastus-lateralis": [[248, 688], [312, 724], [308, 1030], [252, 1010], [242, 780]],
-  "vastus-medialis": [[338, 900], [386, 968], [376, 1072], [324, 1048], [328, 952]],
-  "adductor-longus": [[342, 678], [388, 712], [382, 908], [342, 888]],
-  gracilis: [[372, 698], [398, 732], [390, 1048], [364, 1058], [368, 760]],
-  "tibialis-anterior": [[298, 1104], [348, 1128], [336, 1310], [298, 1296], [292, 1164]],
-  "fibularis-longus": [[262, 1112], [308, 1136], [296, 1316], [256, 1288], [254, 1168]],
-  "biceps-brachii": [[168, 328], [214, 352], [198, 488], [156, 508], [146, 404]],
-  brachialis: [[146, 432], [178, 454], [170, 536], [140, 514]],
-  brachioradialis: [[128, 492], [168, 516], [146, 668], [108, 646], [112, 544]],
-  "forearm-flexors": [[156, 504], [204, 534], [176, 708], [132, 688], [138, 564]],
-};
-
-// Back plate: viewer's left is the body's left. The right shoulder of the
-// plate is the dissected side (rhomboids, infraspinatus).
-const BACK_LEFT = {
-  "upper-trapezius": [[300, 40], [250, 70], [190, 120], [210, 160], [280, 130], [320, 80]],
-  "middle-trapezius": [[250, 140], [310, 150], [320, 210], [250, 230], [210, 180]],
-  "lower-trapezius": [[280, 200], [320, 220], [310, 340], [260, 360], [240, 260]],
-  suboccipitals: [[300, 28], [340, 30], [336, 58], [304, 60]],
-  "levator-scapulae": [[250, 70], [290, 80], [270, 140], [230, 130]],
-  "latissimus-dorsi": [[230, 200], [290, 230], [300, 430], [240, 470], [210, 320]],
-  "erector-spinae": [[290, 160], [322, 170], [318, 460], [286, 470], [278, 240]],
-  "quadratus-lumborum": [[240, 380], [286, 390], [290, 470], [236, 460]],
-  "gluteus-medius": [[248, 348], [312, 352], [308, 408], [244, 414]],
-  "gluteus-maximus": [[218, 378], [322, 384], [318, 468], [222, 474]],
-  "biceps-femoris": [[246, 470], [304, 488], [296, 760], [250, 748]],
-  semitendinosus: [[286, 590], [322, 610], [310, 780], [278, 760]],
-  semimembranosus: [[270, 700], [310, 720], [300, 820], [262, 800]],
-  gastrocnemius: [[254, 760], [310, 780], [304, 880], [258, 870]],
-  soleus: [[260, 840], [308, 850], [300, 920], [262, 910]],
-  deltoid: [[176, 130], [140, 170], [120, 230], [160, 250], [190, 190]],
-  "triceps-brachii": [[120, 200], [160, 220], [140, 340], [90, 360], [80, 260]],
-  brachioradialis: [[70, 320], [110, 340], [80, 430], [40, 410]],
-  "forearm-extensors": [[90, 340], [140, 360], [110, 460], [55, 440]],
-};
-
-const BACK_RIGHT_EXTRA = {
-  "rhomboid-minor": [[360, 150], [430, 145], [440, 185], [370, 195]],
-  "rhomboid-major": [[350, 185], [460, 175], [470, 250], [360, 270]],
-  infraspinatus: [[380, 160], [490, 155], [500, 240], [400, 250]],
-  "teres-major": [[360, 240], [450, 250], [430, 310], [350, 290]],
-};
-
 export const PLATES = {
   front: {
-    viewBox: `0 0 ${FRONT_W} 1471`,
-    width: FRONT_W,
-    muscle: "assets/plates/front-muscle.png",
+    viewBox: "0 0 864 1152",
     base: "assets/plates/front-base.png",
-    labels: [
-      { x: 210, y: 1448, text: "R" },
-      { x: 570, y: 1448, text: "L" },
+    muscle: "assets/plates/front-muscles.png",
+    labels: [{ x: 250, y: 1136, text: 'R' }, { x: 614, y: 1136, text: 'L' }],
+    muscles: [
+      shape("r", "upper-trapezius", [[412, 176], [370, 200], [328, 236], [352, 256], [396, 224], [424, 196]]),
+      shape("l", "upper-trapezius", [[452, 176], [494, 200], [536, 236], [512, 256], [468, 224], [440, 196]]),
+      shape("r", "deltoid", [[346, 224], [308, 252], [292, 328], [324, 352], [356, 286], [360, 242]]),
+      shape("l", "deltoid", [[518, 224], [556, 252], [572, 328], [540, 352], [508, 286], [504, 242]]),
+      shape("r", "pectoralis-major", [[356, 258], [424, 262], [426, 368], [376, 388], [344, 330], [348, 272]]),
+      shape("l", "pectoralis-major", [[508, 258], [440, 262], [438, 368], [488, 388], [520, 330], [516, 272]]),
+      shape("r", "serratus-anterior", [[338, 340], [372, 356], [366, 428], [334, 416]]),
+      shape("l", "serratus-anterior", [[526, 340], [492, 356], [498, 428], [530, 416]]),
+      shape("r", "rectus-abdominis", [[384, 372], [426, 366], [424, 564], [380, 580], [376, 470]]),
+      shape("l", "rectus-abdominis", [[480, 372], [438, 366], [440, 564], [484, 580], [488, 470]]),
+      shape("r", "external-oblique", [[336, 380], [378, 400], [372, 560], [344, 610], [328, 500]]),
+      shape("l", "external-oblique", [[528, 380], [486, 400], [492, 560], [520, 610], [536, 500]]),
+      shape("r", "vastus-lateralis", [[334, 656], [362, 678], [356, 870], [334, 850], [332, 730]]),
+      shape("l", "vastus-lateralis", [[530, 656], [502, 678], [508, 870], [530, 850], [532, 730]]),
+      shape("r", "rectus-femoris", [[356, 656], [394, 678], [396, 860], [364, 900], [346, 780]]),
+      shape("l", "rectus-femoris", [[508, 656], [470, 678], [468, 860], [500, 900], [518, 780]]),
+      shape("r", "vastus-medialis", [[372, 810], [406, 852], [400, 924], [364, 908], [366, 856]]),
+      shape("l", "vastus-medialis", [[492, 810], [458, 852], [464, 924], [500, 908], [498, 856]]),
+      shape("r", "adductor-longus", [[384, 640], [414, 664], [408, 810], [382, 788]]),
+      shape("l", "adductor-longus", [[480, 640], [450, 664], [456, 810], [482, 788]]),
+      shape("r", "biceps-brachii", [[292, 308], [336, 330], [318, 424], [280, 440], [276, 360]]),
+      shape("l", "biceps-brachii", [[572, 308], [528, 330], [546, 424], [584, 440], [588, 360]]),
+      shape("r", "forearm-flexors", [[274, 458], [314, 478], [280, 584], [246, 566]]),
+      shape("l", "forearm-flexors", [[590, 458], [550, 478], [584, 584], [618, 566]]),
+      shape("r", "sternocleidomastoid", [[402, 158], [422, 170], [416, 234], [400, 228], [394, 186]]),
+      shape("l", "sternocleidomastoid", [[462, 158], [442, 170], [448, 234], [464, 228], [470, 186]]),
+      shape("r", "iliopsoas", [[362, 580], [406, 596], [402, 668], [364, 678], [354, 630]]),
+      shape("l", "iliopsoas", [[502, 580], [458, 596], [462, 668], [500, 678], [510, 630]]),
+      shape("r", "tensor-fasciae-latae", [[332, 596], [364, 610], [358, 690], [332, 684], [328, 640]]),
+      shape("l", "tensor-fasciae-latae", [[532, 596], [500, 610], [506, 690], [532, 684], [536, 640]]),
+      shape("r", "sartorius", [[348, 610], [368, 628], [388, 780], [404, 900], [386, 908], [366, 790], [338, 648]]),
+      shape("l", "sartorius", [[516, 610], [496, 628], [476, 780], [460, 900], [478, 908], [498, 790], [526, 648]]),
+      shape("r", "gracilis", [[400, 656], [418, 678], [412, 920], [394, 904], [396, 740]]),
+      shape("l", "gracilis", [[464, 656], [446, 678], [452, 920], [470, 904], [468, 740]]),
+      shape("r", "tibialis-anterior", [[358, 920], [386, 938], [380, 1048], [356, 1032]]),
+      shape("l", "tibialis-anterior", [[506, 920], [478, 938], [484, 1048], [508, 1032]]),
+      shape("r", "fibularis-longus", [[340, 940], [362, 956], [356, 1056], [338, 1040]]),
+      shape("l", "fibularis-longus", [[524, 940], [502, 956], [508, 1056], [526, 1040]]),
+      shape("r", "brachialis", [[278, 400], [316, 418], [304, 464], [270, 448]]),
+      shape("l", "brachialis", [[586, 400], [548, 418], [560, 464], [594, 448]]),
+      shape("r", "brachioradialis", [[258, 448], [292, 466], [246, 568], [226, 550]]),
+      shape("l", "brachioradialis", [[606, 448], [572, 466], [618, 568], [638, 550]]),
     ],
-    muscles: pair(FRONT_W, FRONT_RIGHT),
+  },
+  side: {
+    viewBox: "0 0 864 1152",
+    base: "assets/plates/side-base.png",
+    muscle: "assets/plates/side-muscles.png",
+    labels: [{ x: 432, y: 1136, text: 'R' }],
+    muscles: [
+      shape("r", "upper-trapezius", [[436, 160], [478, 186], [492, 236], [456, 248], [432, 200]]),
+      shape("r", "middle-trapezius", [[448, 224], [494, 238], [486, 300], [442, 286]]),
+      shape("r", "lower-trapezius", [[452, 292], [496, 312], [484, 424], [446, 404]]),
+      shape("r", "deltoid", [[388, 214], [452, 236], [444, 328], [384, 336], [370, 270]]),
+      shape("r", "pectoralis-major", [[360, 260], [418, 278], [412, 378], [364, 386]]),
+      shape("r", "serratus-anterior", [[376, 336], [430, 352], [424, 428], [372, 414]]),
+      shape("r", "rectus-abdominis", [[364, 390], [412, 404], [406, 528], [366, 536]]),
+      shape("r", "external-oblique", [[390, 400], [448, 416], [442, 528], [386, 512]]),
+      shape("r", "latissimus-dorsi", [[440, 290], [500, 312], [490, 510], [434, 480]]),
+      shape("r", "erector-spinae", [[462, 230], [502, 250], [492, 510], [456, 490]]),
+      shape("r", "gluteus-medius", [[436, 488], [490, 500], [484, 570], [432, 556]]),
+      shape("r", "gluteus-maximus", [[448, 530], [512, 548], [500, 640], [446, 620]]),
+      shape("r", "rectus-femoris", [[412, 590], [448, 620], [450, 860], [414, 888]]),
+      shape("r", "vastus-lateralis", [[430, 610], [470, 640], [464, 860], [428, 840]]),
+      shape("r", "vastus-medialis", [[416, 800], [452, 830], [446, 900], [414, 882]]),
+      shape("r", "biceps-femoris", [[452, 630], [498, 652], [488, 860], [450, 840]]),
+      shape("r", "gastrocnemius", [[448, 890], [500, 910], [488, 1010], [446, 994]]),
+      shape("r", "biceps-brachii", [[372, 300], [418, 322], [408, 440], [370, 428]]),
+      shape("r", "triceps-brachii", [[410, 286], [458, 308], [446, 448], [404, 430]]),
+      shape("r", "levator-scapulae", [[434, 164], [462, 178], [454, 230], [428, 214]]),
+      shape("r", "rhomboid-minor", [[450, 214], [486, 220], [480, 258], [446, 252]]),
+      shape("r", "rhomboid-major", [[446, 256], [492, 268], [484, 332], [440, 316]]),
+      shape("r", "infraspinatus", [[440, 246], [490, 258], [480, 328], [434, 312]]),
+      shape("r", "teres-major", [[426, 316], [474, 332], [464, 392], [420, 376]]),
+      shape("r", "sternocleidomastoid", [[408, 168], [432, 180], [424, 232], [406, 220]]),
+      shape("r", "suboccipitals", [[452, 148], [478, 154], [474, 182], [450, 176]]),
+      shape("r", "iliopsoas", [[370, 520], [418, 538], [412, 600], [368, 586]]),
+      shape("r", "quadratus-lumborum", [[430, 460], [472, 474], [466, 540], [426, 524]]),
+      shape("r", "tensor-fasciae-latae", [[410, 530], [452, 544], [446, 620], [408, 600]]),
+      shape("r", "sartorius", [[400, 548], [422, 568], [436, 760], [448, 880], [428, 890], [412, 770], [392, 580]]),
+      shape("r", "adductor-longus", [[412, 610], [442, 636], [436, 770], [410, 748]]),
+      shape("r", "gracilis", [[408, 650], [428, 670], [424, 890], [406, 872]]),
+      shape("r", "semitendinosus", [[456, 650], [486, 670], [476, 870], [452, 848]]),
+      shape("r", "semimembranosus", [[448, 710], [474, 730], [466, 870], [444, 848]]),
+      shape("r", "soleus", [[444, 970], [486, 988], [476, 1055], [442, 1038]]),
+      shape("r", "tibialis-anterior", [[428, 910], [456, 928], [448, 1050], [424, 1032]]),
+      shape("r", "fibularis-longus", [[450, 940], [478, 958], [470, 1055], [446, 1036]]),
+      shape("r", "brachialis", [[376, 400], [416, 416], [406, 468], [372, 452]]),
+      shape("r", "brachioradialis", [[368, 450], [408, 468], [388, 560], [362, 544]]),
+      shape("r", "forearm-flexors", [[366, 468], [406, 488], [384, 575], [360, 556]]),
+      shape("r", "forearm-extensors", [[400, 460], [440, 478], [418, 568], [388, 548]]),
+    ],
   },
   back: {
-    viewBox: `0 0 ${BACK_W} 938`,
-    width: BACK_W,
-    muscle: "assets/plates/back-muscle.png",
+    viewBox: "0 0 864 1152",
     base: "assets/plates/back-base.png",
-    labels: [
-      { x: 160, y: 920, text: "L" },
-      { x: 490, y: 920, text: "R" },
-    ],
+    muscle: "assets/plates/back-muscles.png",
+    labels: [{ x: 250, y: 1130, text: 'L' }, { x: 614, y: 1130, text: 'R' }],
     muscles: [
-      ...Object.entries(BACK_LEFT).map(([key, points]) => one("l", key, points)),
-      ...Object.entries(BACK_LEFT).map(([key, points]) => one("r", key, mirrorX(points, BACK_W))),
-      ...Object.entries(BACK_RIGHT_EXTRA).map(([key, points]) => one("r", key, points)),
-      ...Object.entries(BACK_RIGHT_EXTRA).map(([key, points]) => one("l", key, mirrorX(points, BACK_W))),
+      shape("l", "upper-trapezius", [[418, 168], [360, 198], [318, 238], [348, 262], [400, 228]]),
+      shape("r", "upper-trapezius", [[446, 168], [504, 198], [546, 238], [516, 262], [464, 228]]),
+      shape("l", "middle-trapezius", [[348, 236], [418, 250], [410, 310], [340, 298]]),
+      shape("r", "middle-trapezius", [[516, 236], [446, 250], [454, 310], [524, 298]]),
+      shape("l", "lower-trapezius", [[382, 290], [422, 310], [416, 470], [368, 456]]),
+      shape("r", "lower-trapezius", [[482, 290], [442, 310], [448, 470], [496, 456]]),
+      shape("l", "deltoid", [[332, 220], [286, 252], [276, 336], [318, 352]]),
+      shape("r", "deltoid", [[532, 220], [578, 252], [588, 336], [546, 352]]),
+      shape("l", "latissimus-dorsi", [[312, 350], [368, 370], [360, 540], [308, 550]]),
+      shape("r", "latissimus-dorsi", [[552, 350], [496, 370], [504, 540], [556, 550]]),
+      shape("l", "erector-spinae", [[376, 210], [420, 222], [414, 560], [370, 552]]),
+      shape("r", "erector-spinae", [[488, 210], [444, 222], [450, 560], [494, 552]]),
+      shape("l", "gluteus-medius", [[330, 520], [404, 534], [398, 600], [328, 590]]),
+      shape("r", "gluteus-medius", [[534, 520], [460, 534], [466, 600], [536, 590]]),
+      shape("l", "gluteus-maximus", [[316, 568], [420, 582], [412, 675], [318, 682]]),
+      shape("r", "gluteus-maximus", [[548, 568], [444, 582], [452, 675], [546, 682]]),
+      shape("l", "biceps-femoris", [[338, 680], [372, 700], [364, 900], [336, 882]]),
+      shape("r", "biceps-femoris", [[526, 680], [492, 700], [500, 900], [528, 882]]),
+      shape("l", "semitendinosus", [[368, 720], [404, 740], [396, 920], [364, 900]]),
+      shape("r", "semitendinosus", [[496, 720], [460, 740], [468, 920], [500, 900]]),
+      shape("l", "gastrocnemius", [[344, 890], [396, 908], [388, 1000], [346, 988]]),
+      shape("r", "gastrocnemius", [[520, 890], [468, 908], [476, 1000], [518, 988]]),
+      shape("l", "triceps-brachii", [[274, 310], [318, 332], [300, 448], [266, 428]]),
+      shape("r", "triceps-brachii", [[590, 310], [546, 332], [564, 448], [598, 428]]),
+      shape("l", "forearm-extensors", [[248, 460], [292, 482], [268, 580], [236, 560]]),
+      shape("r", "forearm-extensors", [[616, 460], [572, 482], [596, 580], [628, 560]]),
+      shape("l", "levator-scapulae", [[348, 168], [392, 184], [376, 248], [338, 230]]),
+      shape("r", "levator-scapulae", [[516, 168], [472, 184], [488, 248], [526, 230]]),
+      shape("l", "suboccipitals", [[396, 156], [428, 160], [426, 192], [394, 188]]),
+      shape("r", "suboccipitals", [[468, 156], [436, 160], [438, 192], [470, 188]]),
+      shape("l", "rhomboid-minor", [[368, 220], [416, 228], [410, 272], [362, 264]]),
+      shape("r", "rhomboid-minor", [[496, 220], [448, 228], [454, 272], [502, 264]]),
+      shape("l", "rhomboid-major", [[360, 270], [418, 284], [408, 360], [352, 344]]),
+      shape("r", "rhomboid-major", [[504, 270], [446, 284], [456, 360], [512, 344]]),
+      shape("l", "infraspinatus", [[312, 250], [368, 262], [360, 340], [308, 324]]),
+      shape("r", "infraspinatus", [[552, 250], [496, 262], [504, 340], [556, 324]]),
+      shape("l", "teres-major", [[316, 328], [368, 344], [358, 404], [312, 388]]),
+      shape("r", "teres-major", [[548, 328], [496, 344], [506, 404], [552, 388]]),
+      shape("l", "quadratus-lumborum", [[318, 480], [364, 496], [358, 568], [314, 552]]),
+      shape("r", "quadratus-lumborum", [[546, 480], [500, 496], [506, 568], [550, 552]]),
+      shape("l", "semimembranosus", [[388, 770], [414, 790], [406, 930], [384, 910]]),
+      shape("r", "semimembranosus", [[476, 770], [450, 790], [458, 930], [480, 910]]),
+      shape("l", "soleus", [[350, 980], [390, 996], [382, 1056], [348, 1042]]),
+      shape("r", "soleus", [[514, 980], [474, 996], [482, 1056], [516, 1042]]),
+      shape("l", "brachioradialis", [[240, 440], [280, 460], [246, 555], [222, 536]]),
+      shape("r", "brachioradialis", [[624, 440], [584, 460], [618, 555], [642, 536]]),
     ],
   },
 };
