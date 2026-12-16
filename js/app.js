@@ -1,4 +1,5 @@
-import { VIEWBOX, VIEWS } from "./figures.js?v=3";
+import { VIEWBOX, VIEWS } from "./figures.js?v=5";
+import { PLATES } from "./plates.js?v=5";
 import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
 import { statesFromRecords } from "./records.js";
@@ -128,7 +129,16 @@ function syncPressed(selector, value, attr) {
   });
 }
 
+function activeMuscles() {
+  if (PLATES[state.view]) return PLATES[state.view].muscles;
+  return VIEWS[state.view].muscles;
+}
+
 function drawFigure() {
+  if (PLATES[state.view]) {
+    drawPlate(PLATES[state.view]);
+    return;
+  }
   const spec = VIEWS[state.view];
   const svg = el("svg", {
     viewBox: VIEWBOX,
@@ -215,6 +225,49 @@ function drawFigure() {
   paintSelection();
 }
 
+function drawPlate(plate) {
+  const svg = el("svg", {
+    viewBox: plate.viewBox,
+    class: "figure-svg",
+    role: "img",
+    "aria-label": `${viewTitle()} view of the body`,
+  });
+  const [, , boxW, boxH] = plate.viewBox.split(" ");
+  const src = state.layer === "muscles" ? plate.muscle : plate.base;
+  const image = el("image", {
+    x: "0",
+    y: "0",
+    width: boxW,
+    height: boxH,
+    preserveAspectRatio: "xMidYMid meet",
+  });
+  image.setAttribute("href", src);
+  image.setAttributeNS("http://www.w3.org/1999/xlink", "href", src);
+  image.setAttribute("pointer-events", "none");
+  svg.appendChild(image);
+
+  if (state.layer === "muscles") {
+    const hits = el("g", { class: "plate-hits" });
+    for (const muscle of plate.muscles) hits.appendChild(muscleShape(muscle));
+    svg.appendChild(hits);
+  }
+
+  for (const label of plate.labels) {
+    const text = el("text", { class: "side-mark", x: label.x, y: label.y });
+    text.textContent = label.text;
+    svg.appendChild(text);
+  }
+
+  svg.addEventListener("click", onFigurePointer);
+  svg.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    onFigurePointer(event);
+  });
+  figureHost.replaceChildren(svg);
+  paintSelection();
+}
+
 function appendForms(parent, spec, slot) {
   for (const form of spec.forms || []) {
     if ((form.slot || "over") !== slot) continue;
@@ -227,10 +280,11 @@ function appendForms(parent, spec, slot) {
 
 function muscleShape(muscle) {
   const info = muscleById(resolvedId(muscle.id));
+  const plateHit = Boolean(PLATES[state.view]);
   return el("path", {
     d: muscle.d,
-    class: "muscle",
-    fill: muscle.fill,
+    class: plateHit ? "muscle plate-hit" : "muscle",
+    fill: plateHit ? "rgba(186, 98, 90, 0.01)" : muscle.fill,
     "data-id": muscle.id,
     role: "button",
     tabindex: "0",
@@ -309,7 +363,7 @@ function renderList() {
   }
 
   const present = new Map();
-  for (const muscle of VIEWS[state.view].muscles) {
+  for (const muscle of activeMuscles()) {
     const id = resolvedId(muscle.id);
     if (!present.has(id)) present.set(id, muscleById(id));
   }

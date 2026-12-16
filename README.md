@@ -22,7 +22,7 @@ Install it from the browser: Add to Home Screen on Android, or Install App in de
 - Each muscle is its own region, left and right separately
 - Soft, warm interface meant for a tablet and a laptop
 
-The drawing is original. See [CREDITS.md](CREDITS.md). It is a teaching plate, not a dissection: hip flexors, quadratus lumborum, rhomboids, and the muscles under the base of the skull are shown where you can feel them.
+The front and back plates are recolored public-domain Gray’s Anatomy collages by Mikael Häggström. See [CREDITS.md](CREDITS.md). Hip flexors, quadratus lumborum, rhomboids, and the muscles under the base of the skull stay tappable where you can feel them.
 
 ## Later phases
 

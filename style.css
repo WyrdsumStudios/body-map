@@ -281,6 +281,21 @@ h1 {
   filter: drop-shadow(0 0 6px rgba(196, 120, 112, 0.55));
 }
 
+.muscle.plate-hit {
+  fill: rgba(186, 98, 90, 0.01);
+  stroke: transparent;
+  stroke-width: 8;
+  filter: none;
+}
+
+.muscle.plate-hit.is-selected,
+.muscle.plate-hit:focus-visible {
+  fill: rgba(186, 98, 90, 0.42);
+  stroke: #9a534c;
+  stroke-width: 2.2;
+  filter: none;
+}
+
 .muscle:focus { outline: none; }
 .muscle:focus-visible {
   stroke: var(--blush-deep);

@@ -1,4 +1,4 @@
-const CACHE = "body-map-v3";
+const CACHE = "body-map-v5";
 const SHELL = [
   "./",
   "./index.html",
@@ -7,11 +7,16 @@ const SHELL = [
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
-  "./js/app.js?v=3",
+  "./js/app.js?v=5",
   "./js/muscles.js",
   "./js/model.js",
   "./js/records.js",
-  "./js/figures.js?v=3",
+  "./js/figures.js?v=5",
+  "./js/plates.js?v=5",
+  "./assets/plates/front-muscle.png",
+  "./assets/plates/front-base.png",
+  "./assets/plates/back-muscle.png",
+  "./assets/plates/back-base.png",
 ];
 
 self.addEventListener("install", (event) => {
