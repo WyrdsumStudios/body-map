@@ -37,8 +37,8 @@ const ROM = {
   knee: JOINTS.knee.flexion,
   ankle: JOINTS.ankle.dorsiflexion,
   toe: { min: -35, max: 40 },
-  // Shoulder abduction is measured from the mannequin's resting A-pose.
-  shoulderAbd: { min: -30, max: 80 },
+  // Shoulder abduction is measured from the arms-down rest pose.
+  shoulderAbd: { min: -75, max: 80 },
   shoulderFlex: JOINTS.shoulder.flexion,
   shoulderElev: JOINTS.scapula.elevation,
   shoulderRetract: JOINTS.scapula.retraction,
@@ -116,10 +116,12 @@ function restTrunk() {
   const tilt = Number.isFinite(pelvisTilt) ? pelvisTilt : 6;
   const lumbar = Number.isFinite(lumbarFlex) ? lumbarFlex : 4;
   const shoulder = Number.isFinite(shoulderFlex) ? shoulderFlex : 0;
+  const shoulderAbd = Number(posture && posture.shoulderAbd);
   return {
     pelvisTilt: tilt,
     lumbarFlex: lumbar,
     shoulderFlex: shoulder,
+    shoulderAbd: Number.isFinite(shoulderAbd) ? shoulderAbd : 0,
     cervicalFlex: 2 + Math.max(0, 4 - lumbar) * 0.35,
   };
 }
@@ -151,6 +153,8 @@ export function gaitTarget(t) {
     cervicalFlex: trunk.cervicalFlex,
     "shoulderFlex.R": -hipR * 0.72 + trunk.shoulderFlex,
     "shoulderFlex.L": -hipL * 0.72 + trunk.shoulderFlex,
+    "shoulderAbd.R": trunk.shoulderAbd,
+    "shoulderAbd.L": trunk.shoulderAbd,
     "elbow.R": 18,
     "elbow.L": 18,
     pelvisY: standingPelvisY(),
@@ -348,6 +352,8 @@ export function solveRest(tightness = {}) {
   target.cervicalFlex = trunk.cervicalFlex;
   target["shoulderFlex.R"] = trunk.shoulderFlex;
   target["shoulderFlex.L"] = trunk.shoulderFlex;
+  target["shoulderAbd.R"] = trunk.shoulderAbd;
+  target["shoulderAbd.L"] = trunk.shoulderAbd;
   target["elbow.R"] = 12;
   target["elbow.L"] = 12;
   const { pose, blame } = balance(target, tightness);

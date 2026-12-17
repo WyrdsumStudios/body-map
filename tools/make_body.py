@@ -220,16 +220,13 @@ def modest_surface(verts, faces, joints):
         cap = dist < 0.38
         nipple |= cap
     print(f"nipple cap vertices {int(nipple.sum())}")
-    verts = relax(verts, nbrs, nipple, 28, 0.85)
-    breast = (
-        (np.abs(verts[:, 0]) > 0.55)
-        & (np.abs(verts[:, 0]) < 2.4)
-        & (verts[:, 1] > chest_y - 2.4)
-        & (verts[:, 1] < chest_y + 1.3)
-        & (verts[:, 2] > pelvis[2] - 0.4)
-    )
-    print(f"breast smooth vertices {int(breast.sum())} chest_y {chest_y:.2f}")
-    verts = relax(verts, nbrs, breast, 16, 0.55)
+    for _ in range(8):
+        updated = verts.copy()
+        for index in np.flatnonzero(nipple):
+            ring = [other for other in nbrs[index] if not nipple[other]]
+            if ring:
+                updated[index] = verts[ring].mean(axis=0)
+        verts = updated
 
     hip_y = joints["l-upper-leg"][1]
     crotch = (
@@ -250,33 +247,187 @@ def modest_surface(verts, faces, joints):
 
 
 def faceless_head(verts, nbrs, joints):
-    """Replace the face with the smooth front of the skull. No eyes, nose or mouth."""
-    head = np.asarray(joints["head"], np.float64)
+    """Close the face as one smooth convex dome. No eyes, nose, or mouth."""
     neck_y = float(joints["neck"][1])
-    above = verts[:, 1] > neck_y + 0.15
+    above = verts[:, 1] > neck_y + 0.2
     sample = verts[above]
+    if len(sample) < 30:
+        return verts
     center = np.array([
         float(np.median(sample[:, 0])),
         float(np.median(sample[:, 1])),
-        float(np.percentile(sample[:, 2], 35)),
+        float(np.percentile(sample[:, 2], 42)),
     ])
-    rx = max(0.55, float(np.percentile(np.abs(sample[:, 0] - center[0]), 90)))
-    ry = max(0.55, float(np.percentile(np.abs(sample[:, 1] - center[1]), 88)))
-    # Cheek and cranium only, so the nose does not set how far the face sticks out.
-    side = above & (np.abs(verts[:, 0] - center[0]) > rx * 0.72)
-    rz = max(0.28, float(np.percentile(verts[side, 2] - center[2], 40)) if np.any(side) else 0.4)
-    face = above & (np.abs(verts[:, 0] - center[0]) < rx * 0.78) & (verts[:, 2] > center[2] - 0.15)
-    count = 0
-    for index in np.flatnonzero(face):
-        x, y, _z = verts[index]
-        q = ((x - center[0]) / rx) ** 2 + ((y - center[1]) / ry) ** 2
-        if q >= 0.92:
+    rx = max(0.6, float(np.percentile(np.abs(sample[:, 0] - center[0]), 88)))
+    # Smooth the features away. Projecting onto a dome folded the surface
+    # into a cavity, so this only averages the existing closed face.
+    face = above & (verts[:, 2] > center[2] + 0.05) & (np.abs(verts[:, 0] - center[0]) < rx * 0.78)
+    print(f"face smoothed {int(face.sum())}")
+    return relax(verts, nbrs, face, 36, 0.72)
+
+
+def pull_spikes(verts, tris):
+    """Collapse long thin triangles on the chest. Those are the shards."""
+    verts = np.array(verts, np.float64, copy=True)
+    tris = np.asarray(tris)
+    total = 0
+    for _ in range(6):
+        a = verts[tris[:, 0]]
+        b = verts[tris[:, 1]]
+        c = verts[tris[:, 2]]
+        ab = np.linalg.norm(b - a, axis=1)
+        bc = np.linalg.norm(c - b, axis=1)
+        ca = np.linalg.norm(a - c, axis=1)
+        longest = np.maximum(np.maximum(ab, bc), ca)
+        area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        cent = (a + b + c) / 3
+        sliver = (
+            (area < longest * longest * 0.02)
+            & (longest > 0.025)
+            & (np.abs(cent[:, 0]) > 0.03)
+            & (np.abs(cent[:, 0]) < 0.2)
+            & (cent[:, 1] > 1.05)
+            & (cent[:, 1] < 1.42)
+        )
+        if not np.any(sliver):
+            break
+        # The vertex opposite the longest edge is the tip of the shard.
+        for tri, lab, lbc, lca in zip(tris[sliver], ab[sliver], bc[sliver], ca[sliver]):
+            if lab >= lbc and lab >= lca:
+                tip, p0, p1 = int(tri[2]), verts[tri[0]], verts[tri[1]]
+            elif lbc >= lca:
+                tip, p0, p1 = int(tri[0]), verts[tri[1]], verts[tri[2]]
+            else:
+                tip, p0, p1 = int(tri[1]), verts[tri[2]], verts[tri[0]]
+            verts[tip] = (p0 + p1) * 0.5
+        total += int(sliver.sum())
+    # Seat whatever still sticks out onto the calm breast around it.
+    nbrs = neighbors_from_faces(len(verts), [list(tri) for tri in tris])
+    chest = np.flatnonzero(
+        (np.abs(verts[:, 0]) > 0.03)
+        & (np.abs(verts[:, 0]) < 0.2)
+        & (verts[:, 1] > 1.05)
+        & (verts[:, 1] < 1.42)
+    )
+    deviation = np.zeros(len(verts))
+    for index in chest:
+        ring = nbrs[index]
+        if len(ring) < 3:
             continue
-        surface = center[2] + rz * math.sqrt(max(0.0, 1 - q))
-        verts[index, 2] = surface
-        count += 1
-    print(f"face vertices flattened {count}")
-    return relax(verts, nbrs, face, 10, 0.45)
+        deviation[index] = np.linalg.norm(verts[index] - verts[ring].mean(axis=0))
+    spikes = chest[deviation[chest] > 0.018]
+    seated = 0
+    for index in spikes:
+        v = verts[index]
+        near = chest[np.linalg.norm(verts[chest] - v, axis=1) < 0.03]
+        calm = near[deviation[near] < 0.012]
+        if len(calm) < 4:
+            continue
+        verts[index] = np.median(verts[calm], axis=0)
+        seated += 1
+    print(f"chest slivers collapsed {total}, shards seated {seated}")
+    return verts
+
+
+def seat_breast_tips(verts):
+    """Pull breast vertices that stick well forward of the local surface."""
+    verts = np.array(verts, np.float64, copy=True)
+    chest = np.flatnonzero(
+        (np.abs(verts[:, 0]) > 0.045)
+        & (np.abs(verts[:, 0]) < 0.16)
+        & (verts[:, 1] > 1.12)
+        & (verts[:, 1] < 1.34)
+        & (verts[:, 2] > 0.06)
+    )
+    seated = 0
+    if len(chest) > 8:
+        for index in chest:
+            v = verts[index]
+            near = chest[(np.abs(verts[chest, 0] - v[0]) < 0.025) & (np.abs(verts[chest, 1] - v[1]) < 0.02)]
+            if len(near) < 8:
+                continue
+            med = float(np.median(verts[near, 2]))
+            if v[2] > med + 0.022:
+                verts[index, 2] = med + 0.008
+                seated += 1
+    print(f"breast tips seated {seated}")
+    return verts
+
+
+def melt_breast(verts):
+    """Round the steep side of each breast so a thin fin does not read as a shard."""
+    verts = np.array(verts, np.float64, copy=True)
+    mask = (
+        (np.abs(verts[:, 0]) > 0.05)
+        & (np.abs(verts[:, 0]) < 0.18)
+        & (verts[:, 1] > 1.06)
+        & (verts[:, 1] < 1.38)
+        & (verts[:, 2] > 0.0)
+    )
+    idx = np.flatnonzero(mask)
+    if len(idx) == 0:
+        return verts
+    for _ in range(6):
+        pts = verts[idx]
+        updated = pts.copy()
+        for n in range(len(idx)):
+            v = pts[n]
+            near = (np.abs(pts[:, 0] - v[0]) < 0.02) & (np.abs(pts[:, 1] - v[1]) < 0.022)
+            if int(near.sum()) < 6:
+                continue
+            updated[n] = v * 0.4 + np.median(pts[near], axis=0) * 0.6
+        verts[idx] = updated
+    print(f"breast melted {len(idx)}")
+    return verts
+
+
+def rodrigues(axis, angle):
+    x, y, z = axis
+    skew = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]], dtype=np.float64)
+    return np.eye(3) + math.sin(angle) * skew + (1 - math.cos(angle)) * (skew @ skew)
+
+
+def repose_arms(verts, joints, bones, weight_index, weight_value):
+    """Hang each arm by rotating it about the shoulder, blended by skin weight."""
+    verts = np.array(verts, np.float64, copy=True)
+    joints = {key: np.array(value, np.float64) for key, value in joints.items()}
+    names = [bone["name"] for bone in bones]
+    for side in ("r", "l"):
+        shoulder = joints[f"{side}-shoulder"]
+        elbow = joints[f"{side}-elbow"]
+        current = elbow - shoulder
+        outward = -1.0 if side == "r" else 1.0
+        desired = np.array([
+            outward * math.sin(math.radians(14)),
+            -math.cos(math.radians(14)),
+            0.04,
+        ])
+        desired = desired / np.linalg.norm(desired)
+        start = current / (np.linalg.norm(current) or 1)
+        cross = np.cross(start, desired)
+        angle = math.acos(float(np.clip(np.dot(start, desired), -1, 1)))
+        if angle < 1e-3 or np.linalg.norm(cross) < 1e-6:
+            continue
+        rot = rodrigues(cross / np.linalg.norm(cross), angle)
+        arm = [names.index(name) for name in (f"humerus_{side}", f"forearm_{side}", f"hand_{side}")]
+        influence = np.zeros(len(verts))
+        for slot in range(4):
+            hit = np.isin(weight_index[:, slot], arm)
+            influence += np.where(hit, weight_value[:, slot], 0)
+        # Only the arm itself. A small chest weight was dragging the breast into spikes.
+        # Keep the breast. Only vertices outboard of the shoulder joint rotate.
+        if side == "r":
+            lateral = verts[:, 0] < shoulder[0] - 0.015
+        else:
+            lateral = verts[:, 0] > shoulder[0] + 0.015
+        move = (influence > 0.55) & lateral
+        offset = verts[move] - shoulder
+        verts[move] = (1 - influence[move, None]) * verts[move] + influence[move, None] * (shoulder + offset @ rot.T)
+        for key in (f"{side}-elbow", f"{side}-hand", f"{side}-hand-3"):
+            if key in joints:
+                joints[key] = shoulder + rot @ (joints[key] - shoulder)
+        print(f"arm {side} reposed {math.degrees(angle):.0f} deg, {int(move.sum())} verts")
+    return verts, joints
 
 
 def to_metres(verts, joints):
@@ -345,19 +496,19 @@ def build_joints(groups, verts):
 
 
 def fingertip(joints, side, verts):
-    """The end of the fingers, not the knuckle helper. The knuckle is only a few centimetres out."""
+    """The end of the fingers, past the wrist, whichever way the arm is hanging."""
     wrist = np.asarray(joints[f"{side}-hand"], np.float64)
-    # Further out from the wrist, so the bone follows the fingers and not the forearm.
-    if side == "r":
-        beyond = verts[:, 0] < wrist[0] - 0.02
-    else:
-        beyond = verts[:, 0] > wrist[0] + 0.02
-    near = beyond & (np.abs(verts[:, 1] - wrist[1]) < 0.14) & (np.abs(verts[:, 2] - wrist[2]) < 0.14)
+    elbow = np.asarray(joints[f"{side}-elbow"], np.float64)
+    direction = wrist - elbow
+    direction = direction / (np.linalg.norm(direction) or 1)
+    rel = verts - wrist
+    along = rel @ direction
+    off = np.linalg.norm(rel - along[:, None] * direction, axis=1)
+    near = (along > 0.015) & (along < 0.22) & (off < 0.055)
     if not np.any(near):
-        return joints.get(f"{side}-hand-3", joints[f"{side}-hand"])
-    chosen = verts[near]
-    dist = np.linalg.norm(chosen - wrist, axis=1)
-    return chosen[int(np.argmax(dist))]
+        return joints.get(f"{side}-hand-3", wrist)
+    chosen = np.flatnonzero(near)
+    return verts[chosen[int(np.argmax(along[chosen]))]]
 
 
 def crown(verts):
@@ -685,19 +836,12 @@ def main():
         p[1] -= body_min_y
         return p * scale
 
-    verts = place_many(shaped[body_ids])
-    # Round the steep side of each breast so it does not read as a vertical slit.
-    cliff = (
-        (np.abs(verts[:, 0]) > 0.09)
-        & (np.abs(verts[:, 0]) < 0.155)
-        & (verts[:, 1] > 1.08)
-        & (verts[:, 1] < 1.32)
-        & (verts[:, 2] > 0.04)
-        & (verts[:, 2] < 0.135)
-    )
-    print(f"breast cliff vertices {int(cliff.sum())}")
-    verts = relax(verts, neighbors_from_faces(len(verts), faces), cliff, 14, 0.75)
+    verts = melt_breast(place_many(shaped[body_ids]))
     joints = {name: place_one(point) for name, point in raw_joints.items()}
+    preview = make_bones(joints, verts)
+    arm_i, arm_w = skin_weights(verts.astype(np.float32), preview)
+    verts, joints = repose_arms(verts, joints, preview, arm_i, arm_w)
+    verts = seat_breast_tips(verts)
     tris = triangulate(faces)
     normals = vertex_normals(verts, tris)
     outward = np.mean(np.einsum("ij,ij->i", normals, verts - verts.mean(0)))

@@ -1,6 +1,6 @@
 {
   "units": "cm",
-  "note": "Default figure. shoulderAcrossBackCm is a tape from shoulder tip to shoulder tip across the upper back (47 cm); it follows the curve, so it is not the skeleton width. biacromialCm (40) is the straight-line estimate used by the skeleton, in the 39–41 cm range. upperArm is the measured bicep (27.9 cm). underbust (71 cm) is still an estimate. waist is the number to edit when the middle changes; the forward belly follows it. posture is the resting anterior pelvic tilt, lumbar arch, and a little forward shoulder.",
+  "note": "Default figure. shoulderAcrossBackCm is a tape from shoulder tip to shoulder tip across the upper back (47 cm); it follows the curve, so it is not the skeleton width. biacromialCm (40) is the straight-line estimate used by the skeleton, in the 39–41 cm range. upperArm is the measured bicep (27.9 cm). underbust (71 cm) is still an estimate. waist is the number to edit when the middle changes; the forward belly follows it. posture is the resting anterior pelvic tilt and lumbar arch. The arms hang at the sides.",
   "height": 165.1,
   "shoulderAcrossBackCm": 47,
   "biacromialCm": 40,
@@ -17,6 +17,7 @@
   "posture": {
     "pelvisTilt": 12,
     "lumbarFlex": -7,
-    "shoulderFlex": 8
+    "shoulderFlex": 0,
+    "shoulderAbd": 0
   }
 }

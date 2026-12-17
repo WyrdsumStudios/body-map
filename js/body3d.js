@@ -8,6 +8,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { muscleById } from "./muscles.js";
 import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standingPose } from "./fk.js";
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
@@ -367,16 +368,30 @@ function skinMaterial(vertexColors) {
   });
 }
 
-function punchColor(hex, along, border) {
-  const color = new THREE.Color(hex);
+const GROUP_PASTEL = {
+  neck: "#cbb4e6",
+  shoulder: "#b59ad8",
+  chest: "#e89aab",
+  arm: "#f0b892",
+  abdomen: "#e6c48e",
+  back: "#8fbfa6",
+  hip: "#d496b6",
+  thigh: "#e08aa4",
+  leg: "#b7a6dc",
+};
+
+function regionColor(id, border) {
+  const muscle = muscleById(id);
+  const color = new THREE.Color(GROUP_PASTEL[muscle?.group] || "#efe4da");
   const hsl = { h: 0, s: 0, l: 0 };
   color.getHSL(hsl);
-  // The plate palette is pale. Lift the saturation so groups read, and
-  // run a soft stripe along the fibre so a muscle is not a flat patch.
-  const stripe = Math.sin(along * 62);
-  hsl.s = Math.min(0.58, 0.16 + hsl.s * 2.1);
-  hsl.l = 0.64 + stripe * 0.05 - border * 0.07;
-  color.setHSL(hsl.h, hsl.s, Math.max(0.42, Math.min(0.78, hsl.l)));
+  let hash = 0;
+  for (const ch of id) hash = (hash * 33 + ch.charCodeAt(0)) >>> 0;
+  hsl.h = (hsl.h + ((hash % 5) - 2) * 0.01 + 1) % 1;
+  hsl.s = Math.min(0.46, Math.max(0.28, hsl.s));
+  hsl.l = Math.max(0.58, Math.min(0.74, hsl.l + ((hash % 3) - 1) * 0.02));
+  if (border > 0.82) hsl.l -= 0.06;
+  color.setHSL(hsl.h, hsl.s, hsl.l);
   return color;
 }
 
@@ -390,7 +405,7 @@ function paintColors(pulse) {
     const id = regionIds[i];
     let color = CREAM;
     if (muscles && id) {
-      color = punchColor(baseColors[i].getStyle(), fibre[i] || 0, edge[i] || 0);
+      color = regionColor(id, edge[i] || 0);
       const tight = Number(look.tightness?.[id]) || 0;
       const selected = look.selected === id;
       const glow = look.glow?.[id] ? 0.35 + 0.45 * pulse : 0;
@@ -403,7 +418,7 @@ function paintColors(pulse) {
 }
 
 function updateStrands(pose) {
-  const show = look.layer === "muscles" || look.debug;
+  const show = look.debug;
   strand.visible = show;
   if (!show) return;
   const world = poseWorldPublic(pose);

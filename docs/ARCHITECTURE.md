@@ -24,7 +24,7 @@ The 3D view is the Body tab. The Flat map tab is the original plates and tap reg
 
 Y is up. The figure faces +Z. Anatomical right is −X. Angles are degrees and use the same signs as `js/model.js`: hip flexion is positive forward, knee flexion is positive, ankle dorsiflexion is positive, pelvis obliquity positive means the right side is higher.
 
-The mannequin is about 1.68 m tall. The bind pose is a quiet stance with the arms a little away from the body. Joint angle 0 is that pose, not a strict anatomical zero for the shoulder.
+The mannequin is about 1.68 m tall. `tools/make_body.py` builds it from the MakeHuman CC0 basemesh: equal blend of the three young-adult female targets, helper groups dropped, nipple cap sunk into the breast, face smoothed into a closed featureless head, arms rotated down about the shoulder by skin weight. The bind pose is that quiet stance. Joint angle 0 is that pose, not a strict anatomical zero for the shoulder.
 
 ## Muscles as pulling bands
 
@@ -78,7 +78,7 @@ Tapping raycasts a CPU-skinned copy of the current pose, so a hit during a strid
 
 ## Body shape
 
-`data/body-profile.json` is the measurement file, in centimetres. The hidden Body shape panel (open it from Credits, or add `?shape=1`) edits the slider values and can export the JSON. `BASE_PROFILE` in `js/body-shape.js` is the unscaled mesh, so the file's numbers reshape it. `biacromialCm` is the straight shoulder width the skeleton uses. `shoulderAcrossBackCm` is the curved tape and is not applied a second time. `posture` is the resting anterior pelvic tilt and lumbar arch. With no profile loaded, the rest pose stays pelvis tilt 6° and lumbar flexion 4°.
+`data/body-profile.json` is the default figure, in centimetres: height 165.1, biacromial width 40 (straight-line estimate; `shoulderAcrossBackCm` 47 is the curved tape and is not applied again), bust 81.3, waist 78.7, hips 96.5, thigh 53.3, calf 35.6, upper arm 27.9, inseam 76.2. Underbust 71 is still an estimate. Waist is the number to edit later; the forward belly follows it. The hidden Body shape panel (Credits, or `?shape=1`) edits the sliders and can export the JSON. `BASE_PROFILE` in `js/body-shape.js` is the unscaled mesh, so the file's numbers reshape it. `posture` is the resting anterior pelvic tilt (12°) and lumbar arch (−7°). With no profile loaded, the rest pose stays pelvis tilt 6° and lumbar flexion 4°. Muscle colours in the 3D view are pastel by body group (`GROUP_PASTEL` in `js/body3d.js`), not the pale path colours.
 
 `js/body-shape.js` turns the numbers into per-bone length, width and girth multipliers. `applyBodyProfile()` in `js/fk.js` writes those onto the bind skeleton. Muscle attachments are the same fractions along each bone; their outward offset is multiplied by that bone's girth, so the moment arm grows and shrinks with the limb. Changing a measurement does not change the walk curves. A tight hip flexor still pulls the pelvis further forward from the resting tilt.
 
@@ -87,5 +87,5 @@ Tapping raycasts a CPU-skinned copy of the current pose, so a hit during a strid
 - One or two degrees of freedom per joint, not a full shoulder complex.
 - No muscle activation from the nervous system. Tension is passive stretch plus a small tone.
 - The walk is in place. The stance foot is locked for that step; the body does not travel forward.
-- Region colours are nearest-band on the skin, not a hand-painted atlas.
+- Region colours are nearest-band on the skin, painted as a pastel per muscle group, not a hand-painted atlas.
 - `limitedPose()` in `js/model.js` is still the contract for the flat-map walk and for `checkModel()`. The 3D walk does not apply those clamps on top of the pulls.
