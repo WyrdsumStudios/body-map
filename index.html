@@ -27,6 +27,10 @@
     </header>
 
     <div class="controls">
+      <div class="seg" role="group" aria-label="Figure">
+        <button type="button" data-surface="body" aria-pressed="true">Body</button>
+        <button type="button" data-surface="flat" aria-pressed="false">Flat map</button>
+      </div>
       <div class="seg" role="group" aria-label="Body layer">
         <button type="button" data-layer="base" aria-pressed="false">Base body</button>
         <button type="button" data-layer="muscles" aria-pressed="true">Muscles</button>
@@ -40,6 +44,10 @@
         <button type="button" data-facing="right" aria-pressed="true">Right</button>
         <button type="button" data-facing="left" aria-pressed="false">Left</button>
       </div>
+      <div class="seg" id="view-tools" role="group" aria-label="Camera">
+        <button type="button" id="reset-view">Reset view</button>
+        <button type="button" id="debug-toggle" aria-pressed="false">Forces</button>
+      </div>
       <div class="seg walk-controls">
         <button type="button" id="walk-toggle" aria-pressed="false">Walk</button>
         <label class="stride" id="walk-speed" hidden>
@@ -52,7 +60,10 @@
     <div class="stage">
       <section class="sheet figure-sheet" aria-label="Body">
         <p class="view-label" id="view-label">Front</p>
-        <div class="figure-frame" id="figure"></div>
+        <div class="figure-frame" id="figure-frame">
+          <div id="body-view"></div>
+          <div id="figure" hidden></div>
+        </div>
         <p class="walk-note" id="walk-note" hidden></p>
       </section>
       <aside class="sheet detail-sheet">
@@ -69,12 +80,20 @@
     <div class="backdrop" data-close-credits></div>
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="credits-title">
       <h2 id="credits-title">Credits</h2>
-      <p>The front, side, and back plates are original illustrations made for Body Map. Full notes are in the credits.</p>
+      <p>The 3D figure is an original smooth mannequin made for Body Map. The flat map uses the original front, side, and back plates. Full notes are in the credits.</p>
       <p>A few deep muscles, including the hip flexors, quadratus lumborum, rhomboids, and the muscles under the base of the skull, are drawn where you can feel them, even though they sit under another muscle.</p>
       <button type="button" data-close-credits>Close</button>
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=11"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/"
+    }
+  }
+  </script>
+  <script type="module" src="js/app.js?v=14"></script>
 </body>
 </html>

@@ -93,46 +93,82 @@ export function muscleWorking(id, sample) {
 const HIP = [456, 604];
 const KNEE = [450, 784];
 const ANKLE = [462, 1012];
+const SOLE = [448, 1104];
 
-/** The sole sits on this plate row. The body drops so the stance foot meets it. */
-export const GROUND_Y = 1108;
+/** Plate row of the standing sole. Positive screen y is down. */
+export const GROUND_Y = SOLE[1];
+/** About 1.5% of the 1152px body. The pelvis may rise this far, not drop through it. */
+export const BOB_UP = 17;
+/** The pelvis never sinks more than a few pixels below standing height. */
+export const DROP_MAX = 4;
 
 /**
  * SVG degrees. Positive rotation swings a hanging bone toward the face.
+ * The stance leg stays nearly straight. Only the swing leg bends, up to about 60°.
  * Stiffness is already in `pose`, so a shorter back swing stays shorter.
- * Knee flexion stays near 34° while the thigh is still behind, so the heel
- * lifts a little at toe-off, then rises to about 60° once the thigh is through.
  */
-export function boneAngles(pose, side, t) {
-  let hip = pose[`hip.${side}.flexion`] || 0;
+export function boneAngles(pose, side, strideT) {
+  const u = wrap(strideT);
+  const inStance = side === "right" ? u < 0.5 : u >= 0.5;
+  const hip = (pose[`hip.${side}.flexion`] || 0) * 0.72;
   let knee = pose[`knee.${side}.flexion`] || 0;
+  knee = inStance ? clamp(knee, 0, 15) : clamp(knee, 12, 60);
   const ankle = pose[`ankle.${side}.dorsiflexion`] || 0;
-  const through = clamp((hip + 4) / 16, 0, 1);
-  const kneeCap = 34 + through * 28;
-  knee = Math.min(Math.max(knee, 6), kneeCap);
-  hip *= 0.86;
-  const hipSvg = hip;
-  const kneeSvg = -knee;
-  // Stance sole stays level with the ground. Swing keeps the model's ankle.
-  const flatAnkle = -(hipSvg + kneeSvg);
-  const modelAnkle = ankle * 0.55;
-  const ankleSvg = flatAnkle * (1 - through) + modelAnkle * through;
-  const shoulder = -hipSvg * 0.78;
-  const elbow = -(20 + Math.sin(t * Math.PI * 2) * 4);
-  return { hip: hipSvg, knee: kneeSvg, ankle: ankleSvg, shoulder, elbow };
+  const phase = side === "left" ? strideT + 0.5 : strideT;
+  return {
+    hip,
+    knee: -knee,
+    ankle: ankle * (inStance ? 0.35 : 0.5),
+    shoulder: -hip * 0.78,
+    elbow: -(20 + Math.sin(phase * Math.PI * 2) * 4),
+    kneeFlexion: knee,
+  };
 }
 
-/** Lowest sole sample after the leg rotations, in plate pixels. */
+/**
+ * How far to move the whole body, in plate pixels. Positive is down.
+ * It follows the stance leg's forward kinematics, then stays inside a
+ * gentle bob: up to {@link BOB_UP}px above standing, at most {@link DROP_MAX}px below.
+ */
+export function pelvisTranslateY(strideT, rightAngles, leftAngles) {
+  const stance = wrap(strideT) < 0.5 ? rightAngles : leftAngles;
+  const sole = solePoint(stance)[1];
+  return clamp(GROUND_Y - sole, -BOB_UP, DROP_MAX);
+}
+
+/** One stride sample: both legs, which one is stance, and the pelvis shift. */
+export function framePose(t, states) {
+  const { pose, hike } = gaitPose(t, states);
+  const right = boneAngles(pose, "right", t);
+  const left = boneAngles(pose, "left", t);
+  const drop = pelvisTranslateY(t, right, left);
+  const stance = wrap(t) < 0.5 ? "right" : "left";
+  return { pose, hike, right, left, drop, stance };
+}
+
+/** Lowest of a few sole samples, in plate pixels before the pelvis shift. */
 export function soleY(angles) {
-  const samples = [[498, 1092], [456, 1102], [408, 1096]];
+  const samples = [SOLE, [498, 1094], [408, 1098]];
   let lowest = 0;
   for (const sample of samples) {
-    let point = rotateAround(sample, ANKLE, angles.ankle);
-    point = rotateAround(point, KNEE, angles.knee);
-    point = rotateAround(point, HIP, angles.hip);
+    const point = footPoint(sample, angles);
     if (point[1] > lowest) lowest = point[1];
   }
   return lowest;
+}
+
+function solePoint(angles) {
+  return footPoint(SOLE, angles);
+}
+
+function footPoint(sample, angles) {
+  let point = rotateAround(sample, ANKLE, angles.ankle);
+  point = rotateAround(point, KNEE, angles.knee);
+  return rotateAround(point, HIP, angles.hip);
+}
+
+function wrap(t) {
+  return ((t % 1) + 1) % 1;
 }
 
 function rotateAround(point, pivot, degrees) {

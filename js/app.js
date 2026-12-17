@@ -1,9 +1,10 @@
-import { PLATES } from "./plates.js?v=11";
-import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, sideLabel } from "./muscles.js";
+import { PLATES } from "./plates.js?v=13";
+import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
 import { createRecord, statesFromRecords } from "./records.js";
-import { MUSCLES } from "./muscles.js";
-import { boneAngles, changeLines, DEFAULT_STRIDE_MS, gaitPose, GROUND_Y, muscleWorking, soleY, trunkSway } from "./walk.js";
+import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
+import { mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=14";
+import { solveFrame, solveRest } from "./solver.js?v=14";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -18,8 +19,10 @@ const SEGMENT_OVERRIDE = {
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const state = {
+  surface: "body",
   layer: "muscles",
   view: "front",
+  camera: "three",
   facing: "right",
   selected: null,
   listOpen: window.matchMedia("(min-width: 960px)").matches,
@@ -29,7 +32,13 @@ const state = {
   walkT: 0,
   frozen: false,
   records: [],
+  tightness: {},
+  debug: false,
 };
+
+let appliedCamera = null;
+let lastPose = null;
+let bodyResult = null;
 
 let puppet = null;
 let occupancy = null;
@@ -38,6 +47,7 @@ let raf = 0;
 let lastTick = 0;
 
 const figureHost = document.getElementById("figure");
+const bodyHost = document.getElementById("body-view");
 const detailHost = document.getElementById("detail");
 const listHost = document.getElementById("muscle-list");
 const listToggle = document.getElementById("list-toggle");
@@ -49,19 +59,29 @@ bindControls();
 bindServiceWorker();
 checkModel();
 loadPuppet();
+mountBody(bodyHost, (id) => select(id));
 render();
 
 function restore() {
   try {
     const saved = JSON.parse(localStorage.getItem("body-map-ui") || "{}");
+    if (saved.surface === "body" || saved.surface === "flat") state.surface = saved.surface;
+    if (saved.camera === "three" || saved.camera === "front" || saved.camera === "side" || saved.camera === "back") {
+      state.camera = saved.camera;
+    }
     if (saved.layer === "base" || saved.layer === "muscles") state.layer = saved.layer;
+    if (saved.tightness && typeof saved.tightness === "object") state.tightness = saved.tightness;
     if (saved.view === "front" || saved.view === "side" || saved.view === "back") state.view = saved.view;
     if (saved.facing === "left" || saved.facing === "right") state.facing = saved.facing;
     if (Array.isArray(saved.records)) state.records = saved.records.map((record) => createRecord(record));
+    for (const record of state.records) {
+      if (state.tightness[record.muscleId] == null) state.tightness[record.muscleId] = tightnessPreset(record.kind);
+    }
   } catch {
     /* private mode */
   }
   const params = new URLSearchParams(location.search);
+  if (params.get("surface") === "flat" || params.get("surface") === "body") state.surface = params.get("surface");
   if (params.get("layer") === "base" || params.get("layer") === "muscles") state.layer = params.get("layer");
   if (params.get("view") === "front" || params.get("view") === "side" || params.get("view") === "back") {
     state.view = params.get("view");
@@ -76,22 +96,34 @@ function restore() {
         const [muscleId, kind, intensity] = item.split(":");
         return createRecord({ muscleId, kind, intensity: intensity || 3 });
       });
+    state.tightness = {};
+    for (const record of state.records) state.tightness[record.muscleId] = tightnessPreset(record.kind);
   }
   if (params.get("walk") === "1") {
     state.walk = true;
-    state.view = "side";
+    if (state.surface === "flat") state.view = "side";
   }
   if (params.has("t")) {
     state.walk = true;
-    state.view = "side";
+    if (state.surface === "flat") state.view = "side";
     state.walkT = Number(params.get("t")) || 0;
     state.frozen = true;
   }
   if (params.get("play") === "1" && !reduceMotion.matches && !state.frozen) {
     state.walk = true;
     state.playing = true;
-    state.view = "side";
+    if (state.surface === "flat") state.view = "side";
   }
+  if (params.get("camera") === "front" || params.get("camera") === "side" || params.get("camera") === "back" || params.get("camera") === "three") {
+    state.camera = params.get("camera");
+  }
+  if (params.get("debug") === "1") state.debug = true;
+}
+
+function tightnessPreset(kind) {
+  if (kind === "stiff") return 0.8;
+  if (kind === "sore") return 0.35;
+  return 0;
 }
 
 function persist() {
@@ -99,10 +131,13 @@ function persist() {
     localStorage.setItem(
       "body-map-ui",
       JSON.stringify({
+        surface: state.surface,
         layer: state.layer,
         view: state.view,
+        camera: state.camera,
         facing: state.facing,
         records: state.records,
+        tightness: state.tightness,
       }),
     );
   } catch {
@@ -111,6 +146,17 @@ function persist() {
 }
 
 function bindControls() {
+  document.querySelectorAll("[data-surface]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.surface = button.dataset.surface;
+      if (state.surface === "flat" && state.playing && state.view !== "side") {
+        state.playing = false;
+        stopLoop();
+      }
+      persist();
+      render();
+    });
+  });
   document.querySelectorAll("[data-layer]").forEach((button) => {
     button.addEventListener("click", () => {
       state.layer = button.dataset.layer;
@@ -121,7 +167,10 @@ function bindControls() {
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       state.view = button.dataset.view;
-      if (state.view !== "side" && state.playing) {
+      if (state.surface === "body") {
+        state.camera = state.view;
+        setBodyCamera(state.camera);
+      } else if (state.view !== "side" && state.playing) {
         state.playing = false;
         stopLoop();
       }
@@ -145,12 +194,21 @@ function bindControls() {
     }
     state.walk = true;
     state.playing = true;
-    if (state.view !== "side") {
-      state.view = "side";
-      persist();
-    }
+    if (state.surface === "flat" && state.view !== "side") state.view = "side";
+    persist();
     render();
     startLoop();
+  });
+  document.getElementById("reset-view").addEventListener("click", () => {
+    state.camera = "three";
+    setBodyCamera("three");
+    persist();
+    render();
+  });
+  document.getElementById("debug-toggle").addEventListener("click", () => {
+    state.debug = !state.debug;
+    persist();
+    render();
   });
   document.getElementById("stride").addEventListener("input", (event) => {
     state.strideMs = Number(event.target.value) * 1000;
@@ -161,6 +219,15 @@ function bindControls() {
     const button = event.target.closest("[data-mark]");
     if (!button || !state.selected) return;
     setMark(state.selected, button.dataset.mark);
+  });
+  detailHost.addEventListener("input", (event) => {
+    if (event.target.id !== "tightness" || !state.selected) return;
+    state.tightness[state.selected] = Number(event.target.value) / 100;
+    const read = document.getElementById("tight-readout");
+    if (read) read.textContent = `${event.target.value}%`;
+    persist();
+    syncBody();
+    renderNote();
   });
   listToggle.addEventListener("click", () => {
     state.listOpen = !state.listOpen;
@@ -181,20 +248,75 @@ function bindControls() {
 }
 
 function render() {
+  syncPressed("[data-surface]", state.surface, "surface");
   syncPressed("[data-layer]", state.layer, "layer");
-  syncPressed("[data-view]", state.view, "view");
+  syncPressed("[data-view]", state.surface === "body" ? state.camera : state.view, "view");
   syncPressed("[data-facing]", state.facing, "facing");
-  sideToggle.hidden = state.view !== "side";
+  const onBody = state.surface === "body";
+  sideToggle.hidden = onBody || state.view !== "side";
+  document.getElementById("view-tools").hidden = !onBody;
+  bodyHost.hidden = !onBody;
+  figureHost.hidden = onBody;
+  const debug = document.getElementById("debug-toggle");
+  debug.setAttribute("aria-pressed", String(state.debug));
   const walkButton = document.getElementById("walk-toggle");
   walkButton.setAttribute("aria-pressed", String(state.playing));
   walkButton.textContent = state.playing ? "Pause" : "Walk";
   const speed = document.getElementById("walk-speed");
-  speed.hidden = !(state.walk && state.view === "side");
-  viewLabel.textContent = viewTitle();
-  drawFigure();
+  speed.hidden = !(state.walk && (onBody || state.view === "side"));
+  viewLabel.textContent = onBody ? cameraTitle() : viewTitle();
+  if (onBody) {
+    setBodyActive(true);
+    if (appliedCamera !== state.camera) {
+      setBodyCamera(state.camera);
+      appliedCamera = state.camera;
+    }
+    syncBody();
+  } else {
+    setBodyActive(false);
+    drawFigure();
+  }
   renderNote();
   renderDetail();
   renderList();
+}
+
+function cameraTitle() {
+  if (state.camera === "front") return "Front";
+  if (state.camera === "back") return "Back";
+  if (state.camera === "side") return "Side";
+  return "Three-quarter";
+}
+
+function syncBody() {
+  const result = state.walk ? solveFrame(state.walkT, state.tightness, state.playing ? lastPose : null) : solveRest(state.tightness);
+  lastPose = result.pose;
+  bodyResult = result;
+  setBodyPose(result);
+  setBodyLook({
+    layer: state.layer,
+    selected: state.selected,
+    tightness: state.tightness,
+    glow: glowMap(result.pose),
+    debug: state.debug,
+    playing: state.playing && !reduceMotion.matches,
+  });
+}
+
+function glowMap(pose) {
+  const glow = {};
+  if (!state.playing || reduceMotion.matches) return glow;
+  for (const [id, amount] of Object.entries(state.tightness)) {
+    if (amount < 0.2 && !markStates()[id]) continue;
+    const tag = id.startsWith("l-") ? "L" : "R";
+    const sample = {
+      hip: pose[`hipFlex.${tag}`] || 0,
+      knee: pose[`knee.${tag}`] || 0,
+      ankle: pose[`ankle.${tag}`] || 0,
+    };
+    if (muscleWorking(id, sample)) glow[id] = true;
+  }
+  return glow;
 }
 
 function viewTitle() {
@@ -211,6 +333,11 @@ function syncPressed(selector, value, attr) {
 }
 
 function activeMuscles() {
+  if (state.surface === "body") {
+    const list = [];
+    for (const key of Object.keys(MUSCLES)) list.push({ id: `r-${key}` }, { id: `l-${key}` });
+    return list;
+  }
   return PLATES[state.view].muscles;
 }
 
@@ -322,15 +449,15 @@ function drawPuppet() {
   clip.appendChild(el("rect", { x: "400", y: "160", width: "170", height: "300" }));
   svg.insertBefore(clip, root);
   farArm.setAttribute("clip-path", "url(#far-arm-clip)");
-  farLeg.append(far.thigh, far.shank, far.foot, caps.farKnee);
-  farArm.append(far["upper-arm"], far.forearm, caps.farElbow);
-  nearLeg.append(groups.thigh, groups.shank, groups.foot, caps.nearKnee);
-  nearArm.append(groups["upper-arm"], groups.forearm, caps.nearElbow);
+  // Proximal on top, so the thigh covers the top of the shank and the
+  // upper arm covers the top of the forearm.
+  farLeg.append(far.foot, far.shank, far.thigh, caps.farKnee);
+  farArm.append(far.forearm, far["upper-arm"], caps.farElbow);
+  nearLeg.append(groups.foot, groups.shank, groups.thigh, caps.nearKnee);
+  nearArm.append(groups.forearm, groups["upper-arm"], caps.nearElbow);
   world.append(farLeg, farArm, groups.trunk, nearLeg, nearArm);
   root.appendChild(world);
 
-  addBones(groups, pivots, "#e7d2cb");
-  addBones(far, pivots, "#d9c3bb");
   for (const name of Object.keys(groups)) {
     groups[name].appendChild(puppetImage(layer[name].near));
   }
@@ -417,7 +544,7 @@ function addBones(groups, pivots, color) {
 }
 
 function puppetImage(piece) {
-  const href = `assets/puppet/${piece.file}?v=11`;
+  const href = `assets/puppet/${piece.file}?v=13`;
   const image = el("image", {
     x: String(piece.x),
     y: String(piece.y),
@@ -434,13 +561,12 @@ function puppetImage(piece) {
 function applyFrame() {
   if (!rig) return;
   const states = markStates();
-  const { pose, hike } = gaitPose(state.walkT, states);
+  const posed = framePose(state.walkT, states);
+  const { pose, hike } = posed;
   const nearSide = state.facing === "left" ? "left" : "right";
   const farSide = nearSide === "right" ? "left" : "right";
-  const nearT = state.walkT;
-  const farT = state.walkT + 0.5;
-  const nearAngles = boneAngles(pose, nearSide, nearT);
-  const farAngles = boneAngles(pose, farSide, farT);
+  const nearAngles = nearSide === "right" ? posed.right : posed.left;
+  const farAngles = farSide === "right" ? posed.right : posed.left;
   poseLimb(rig.groups, nearAngles, rig.pivots, rig.caps.nearElbow, rig.caps.nearKnee);
   poseLimb(rig.far, farAngles, rig.pivots, rig.caps.farElbow, rig.caps.farKnee);
   const sway = trunkSway(pose);
@@ -449,9 +575,7 @@ function applyFrame() {
     "transform",
     `translate(${hip[0]} ${hip[1]}) rotate(${sway}) translate(${-hip[0]} ${-hip[1]})`,
   );
-  const lowest = Math.max(soleY(nearAngles), soleY(farAngles));
-  const plant = GROUND_Y - lowest;
-  rig.world.setAttribute("transform", `translate(0 ${plant.toFixed(2)})`);
+  rig.world.setAttribute("transform", `translate(0 ${posed.drop.toFixed(2)})`);
   rig.nearLeg.setAttribute("transform", `translate(0 ${(-hike[nearSide]).toFixed(2)})`);
   rig.farLeg.setAttribute("transform", `translate(0 ${(-hike[farSide]).toFixed(2)})`);
   paintWorking(pose, nearSide);
@@ -471,13 +595,13 @@ function poseLimb(groups, angles, pivots, elbowCap, kneeCap) {
   if (kneeCap) {
     kneeCap.setAttribute(
       "transform",
-      `${chain([[hip, angles.hip]])} translate(${knee[0]} ${knee[1]}) scale(1.45) translate(${-knee[0]} ${-knee[1]})`,
+      `${chain([[hip, angles.hip]])} translate(${knee[0]} ${knee[1]}) scale(1.12) translate(${-knee[0]} ${-knee[1]})`,
     );
   }
   if (elbowCap) {
     elbowCap.setAttribute(
       "transform",
-      `${chain([[shoulder, angles.shoulder]])} translate(${elbow[0]} ${elbow[1]}) scale(1.55) translate(${-elbow[0]} ${-elbow[1]})`,
+      `${chain([[shoulder, angles.shoulder]])} translate(${elbow[0]} ${elbow[1]}) scale(1.12) translate(${-elbow[0]} ${-elbow[1]})`,
     );
   }
 }
@@ -528,7 +652,8 @@ function tick(now) {
   const dt = Math.min(48, now - lastTick);
   lastTick = now;
   state.walkT = (state.walkT + dt / state.strideMs) % 1;
-  applyFrame();
+  if (state.surface === "body") syncBody();
+  else applyFrame();
   raf = requestAnimationFrame(tick);
 }
 
@@ -540,23 +665,28 @@ function setMark(id, kind) {
   state.records = state.records.filter((record) => record.muscleId !== id);
   if (kind === "stiff" || kind === "sore") {
     state.records.push(createRecord({ muscleId: id, kind, intensity: 3 }));
+    state.tightness[id] = tightnessPreset(kind);
+  } else {
+    delete state.tightness[id];
   }
   persist();
   renderDetail();
   renderNote();
   renderList();
-  if (state.walk && state.view === "side") applyFrame();
+  if (state.surface === "body") syncBody();
+  else if (state.walk && state.view === "side") applyFrame();
 }
 
 function renderNote() {
   const note = document.getElementById("walk-note");
-  const walking = state.walk && state.view === "side";
-  if (!walking) {
+  const onBody = state.surface === "body";
+  const walking = state.walk && (onBody || state.view === "side");
+  const lines = onBody ? bodyResult?.notes || [] : changeLines(markStates());
+  if (!walking && !lines.length) {
     note.hidden = true;
     note.replaceChildren();
     return;
   }
-  const lines = changeLines(markStates());
   note.hidden = false;
   note.replaceChildren();
   const title = document.createElement("span");
@@ -664,6 +794,11 @@ function renderDetail() {
       <button type="button" data-mark="sore" aria-pressed="${mark && mark.kind === "sore" ? "true" : "false"}">Sore</button>
       <button type="button" data-mark="clear" ${mark ? "" : "hidden"}>Clear</button>
     </div>
+    <label class="tightness">
+      <span>Tightness <b id="tight-readout">${Math.round((state.tightness[muscle.id] || 0) * 100)}%</b></span>
+      <input id="tightness" type="range" min="0" max="100" step="1" value="${Math.round((state.tightness[muscle.id] || 0) * 100)}" aria-label="How tight this muscle is">
+    </label>
+    <p class="quiet small">Stiff sets 80%. Sore sets 35%. The 3D body shortens the muscle and lets it pull.</p>
   `;
 }
 

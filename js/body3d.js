@@ -1,0 +1,449 @@
+/**
+ * Three.js view of the mannequin.
+ *
+ * The pose comes from js/solver.js. This file only draws: cream or muscle
+ * colours, the muscle strands, the torque arrows, and the orbit camera.
+ * Pixel ratio is capped at 2 so a phone does not render a desktop buffer.
+ */
+
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { dofApplication, poseWorldPublic, prepareRig } from "./fk.js";
+import { musclePathList } from "./muscle-data.js";
+import { assignRegions, musclePolyline } from "./muscle-model.js";
+
+const CREAM = new THREE.Color("#efe4da");
+const BLUSH = new THREE.Color("#c9847c");
+const FLOOR = 0.012;
+
+const PRESETS = {
+  three: new THREE.Vector3(1.7, 0.95, 3.35),
+  front: new THREE.Vector3(0.0, 0.86, 3.9),
+  side: new THREE.Vector3(-3.9, 0.9, 0.55),
+  back: new THREE.Vector3(0.0, 0.86, -3.9),
+};
+
+let renderer;
+let scene;
+let camera;
+let controls;
+let mesh;
+let strand;
+let arrows = [];
+let regionIds = [];
+let baseColors = [];
+let host;
+let onPick = () => {};
+let loopOn = false;
+let ready = false;
+let look = {
+  layer: "muscles",
+  selected: null,
+  tightness: {},
+  glow: {},
+  debug: false,
+  playing: false,
+};
+let currentPose = null;
+let tensions = {};
+let blame = {};
+let cameraPreset = "three";
+let cameraFrom = new THREE.Vector3();
+let cameraTo = PRESETS.three.clone();
+let cameraLerp = 1;
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const clock = new THREE.Clock();
+
+export function mountBody(element, pick) {
+  host = element;
+  onPick = pick || (() => {});
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.domElement.className = "body-canvas";
+  host.replaceChildren(renderer.domElement);
+
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(32, 1, 0.05, 30);
+  camera.position.copy(PRESETS.three);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, 0.84, 0);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.minDistance = 1.15;
+  controls.maxDistance = 4.4;
+  controls.maxPolarAngle = Math.PI * 0.92;
+  controls.minPolarAngle = 0.2;
+  controls.update();
+
+  const hemi = new THREE.HemisphereLight("#fff6ee", "#e6d3c8", 0.85);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight("#fffaf4", 1.15);
+  sun.position.set(1.1, 2.4, 1.5);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.near = 0.4;
+  sun.shadow.camera.far = 6;
+  sun.shadow.camera.left = -1.2;
+  sun.shadow.camera.right = 1.2;
+  sun.shadow.camera.top = 1.2;
+  sun.shadow.camera.bottom = -0.4;
+  sun.shadow.bias = -0.0004;
+  scene.add(sun);
+  const fill = new THREE.DirectionalLight("#f3e4ea", 0.35);
+  fill.position.set(-1.4, 1.2, -0.6);
+  scene.add(fill);
+
+  const floor = new THREE.Mesh(
+    new THREE.CircleGeometry(0.62, 48),
+    new THREE.MeshStandardMaterial({ color: "#f6f0ea", roughness: 1, metalness: 0 }),
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = 0.001;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  const strandGeom = new THREE.BufferGeometry();
+  strandGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(82 * 8 * 3), 3));
+  strandGeom.setAttribute("color", new THREE.BufferAttribute(new Float32Array(82 * 8 * 3), 3));
+  strand = new THREE.LineSegments(
+    strandGeom,
+    new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.32 }),
+  );
+  strand.frustumCulled = false;
+  strand.visible = false;
+  scene.add(strand);
+
+  const down = { x: 0, y: 0 };
+  renderer.domElement.addEventListener("pointerdown", (event) => {
+    down.x = event.clientX;
+    down.y = event.clientY;
+  });
+  renderer.domElement.addEventListener("pointerup", (event) => {
+    if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 8) return;
+    pickAt(event);
+  });
+
+  const observer = new ResizeObserver(() => resize());
+  observer.observe(host);
+  resize();
+  loadMesh();
+}
+
+export function setBodyActive(active) {
+  loopOn = active && ready;
+  if (!renderer) return;
+  renderer.setAnimationLoop(active ? render : null);
+  if (active) resize();
+}
+
+export function setBodyLook(next) {
+  look = { ...look, ...next };
+}
+
+export function setBodyPose(result) {
+  if (!result) return;
+  currentPose = result.pose;
+  tensions = result.tensions || {};
+  blame = result.blame || {};
+}
+
+export function setBodyCamera(preset) {
+  const next = PRESETS[preset] || PRESETS.three;
+  cameraPreset = preset in PRESETS ? preset : "three";
+  cameraFrom.copy(camera.position);
+  cameraTo.copy(next);
+  cameraLerp = 0;
+  controls.target.set(0, 0.84, 0);
+}
+
+export function bodyPreset() {
+  return cameraPreset;
+}
+
+function resize() {
+  if (!renderer || !host) return;
+  const width = Math.max(1, host.clientWidth);
+  const height = Math.max(1, host.clientHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(width, height, false);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+}
+
+async function loadMesh() {
+  const response = await fetch("assets/body/female-mannequin.glb");
+  const buffer = await response.arrayBuffer();
+  const built = parseGlb(buffer);
+  mesh = built.mesh;
+  scene.add(mesh);
+  const positions = mesh.geometry.attributes.position;
+  const vertices = [];
+  for (let i = 0; i < positions.count; i += 1) vertices.push([positions.getX(i), positions.getY(i), positions.getZ(i)]);
+  const regions = assignRegions(vertices);
+  regionIds = regions.ids;
+  baseColors = regions.colors.map((hex) => new THREE.Color(hex));
+  const colors = new Float32Array(positions.count * 3);
+  mesh.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  ready = true;
+  paintColors(0);
+  setBodyActive(loopOn || host.offsetParent !== null);
+  setBodyActive(true);
+}
+
+function render() {
+  if (!renderer) return;
+  const dt = Math.min(0.05, clock.getDelta());
+  if (cameraLerp < 1) {
+    cameraLerp = Math.min(1, cameraLerp + dt * 3.2);
+    const u = 1 - (1 - cameraLerp) ** 2;
+    camera.position.lerpVectors(cameraFrom, cameraTo, u);
+  }
+  controls.update();
+  if (mesh && currentPose) applyPose(currentPose);
+  const pulse = look.playing ? 0.5 + 0.5 * Math.sin(performance.now() / 220) : 0;
+  if (mesh) paintColors(pulse);
+  if (mesh && currentPose) updateStrands(currentPose);
+  updateArrows();
+  renderer.render(scene, camera);
+}
+
+function applyPose(pose) {
+  const rig = prepareRig();
+  const world = poseWorldPublic(pose);
+  // Drive each three.js bone from the same local rotation the solver uses,
+  // by matching the world quaternion the forward kinematics already computed.
+  mesh.skeleton.bones.forEach((bone) => {
+    const posed = world[bone.name];
+    if (!posed) return;
+    const parentName = rig.bones[bone.name].parent;
+    const parentQuat = parentName ? world[parentName].quat : [0, 0, 0, 1];
+    const local = quatMul(quatInv(parentQuat), posed.quat);
+    bone.quaternion.set(local[0], local[1], local[2], local[3]);
+    if (bone.name === "pelvis") bone.position.y = pose.pelvisY;
+  });
+  mesh.updateMatrixWorld(true);
+}
+
+function paintColors(pulse) {
+  const colors = mesh.geometry.attributes.color;
+  const muscles = look.layer === "muscles";
+  for (let i = 0; i < regionIds.length; i += 1) {
+    const id = regionIds[i];
+    let color = CREAM;
+    if (muscles && id) {
+      color = baseColors[i];
+      const tight = Number(look.tightness?.[id]) || 0;
+      const selected = look.selected === id;
+      const glow = look.glow?.[id] ? 0.35 + 0.45 * pulse : 0;
+      const mix = Math.min(0.78, (selected ? 0.62 : 0) + tight * 0.38 + glow);
+      if (mix > 0) color = color.clone().lerp(BLUSH, mix);
+    }
+    colors.setXYZ(i, color.r, color.g, color.b);
+  }
+  colors.needsUpdate = true;
+  mesh.material.vertexColors = muscles;
+  mesh.material.color.set(muscles ? "#ffffff" : "#efe4da");
+  mesh.material.needsUpdate = true;
+}
+
+function updateStrands(pose) {
+  const show = look.layer === "muscles" || look.debug;
+  strand.visible = show;
+  if (!show) return;
+  const world = poseWorldPublic(pose);
+  const positions = [];
+  const colors = [];
+  for (const spec of musclePathList()) {
+    for (const side of ["R", "L"]) {
+      const id = `${side === "R" ? "r" : "l"}-${spec.key}`;
+      const line = musclePolyline(world, spec, side);
+      const tension = tensions[id] || 0;
+      const color = new THREE.Color(spec.color || "#e7cfc4");
+      if (look.debug) color.lerp(new THREE.Color("#9a3d4a"), Math.min(1, tension));
+      else color.lerp(BLUSH, Math.min(0.65, tension * 0.5));
+      for (let i = 0; i < line.length - 1; i += 1) {
+        positions.push(...line[i], ...line[i + 1]);
+        colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+      }
+    }
+  }
+  const geom = strand.geometry;
+  geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geom.computeBoundingSphere();
+}
+
+function updateArrows() {
+  for (const arrow of arrows) {
+    scene.remove(arrow);
+    arrow.dispose?.();
+  }
+  arrows = [];
+  if (!look.debug || !currentPose) return;
+  const world = poseWorldPublic(currentPose);
+  const ranked = Object.entries(blame)
+    .filter(([, entry]) => entry && entry.size > 0.01)
+    .sort((a, b) => b[1].size - a[1].size)
+    .slice(0, 6);
+  for (const [key, entry] of ranked) {
+    const app = dofApplication(key);
+    if (!app) continue;
+    const bone = world[app.bone];
+    if (!bone) continue;
+    const axis = app.axis === "x" ? [1, 0, 0] : app.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+    const dir = new THREE.Vector3(...quatRot(bone.quat, axis)).multiplyScalar(entry.pull >= 0 ? 1 : -1);
+    if (dir.lengthSq() < 1e-6) continue;
+    dir.normalize();
+    const origin = new THREE.Vector3(...bone.pos);
+    const length = Math.min(0.22, 0.05 + entry.size * 1.6);
+    const arrow = new THREE.ArrowHelper(dir, origin, length, 0xb76a74, 0.04, 0.025);
+    scene.add(arrow);
+    arrows.push(arrow);
+  }
+}
+
+function pickAt(event) {
+  if (!mesh) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hitMesh = deformedMesh();
+  const hits = raycaster.intersectObject(hitMesh, false);
+  hitMesh.geometry.dispose();
+  if (!hits.length) return;
+  const face = hits[0].face;
+  const ids = [regionIds[face.a], regionIds[face.b], regionIds[face.c]].filter(Boolean);
+  if (!ids.length) return;
+  onPick(ids[0]);
+}
+
+function deformedMesh() {
+  mesh.skeleton.update();
+  const pos = mesh.geometry.attributes.position;
+  const index = mesh.geometry.attributes.skinIndex;
+  const weight = mesh.geometry.attributes.skinWeight;
+  const bones = mesh.skeleton.boneMatrices;
+  const out = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i += 1) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    const joints = [index.getX(i), index.getY(i), index.getZ(i), index.getW(i)];
+    const weights = [weight.getX(i), weight.getY(i), weight.getZ(i), weight.getW(i)];
+    for (let k = 0; k < 4; k += 1) {
+      const o = joints[k] * 16;
+      const tx = bones[o] * vx + bones[o + 4] * vy + bones[o + 8] * vz + bones[o + 12];
+      const ty = bones[o + 1] * vx + bones[o + 5] * vy + bones[o + 9] * vz + bones[o + 13];
+      const tz = bones[o + 2] * vx + bones[o + 6] * vy + bones[o + 10] * vz + bones[o + 14];
+      x += tx * weights[k];
+      y += ty * weights[k];
+      z += tz * weights[k];
+    }
+    out[i * 3] = x;
+    out[i * 3 + 1] = y;
+    out[i * 3 + 2] = z;
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(out, 3));
+  geom.setIndex(mesh.geometry.index);
+  geom.computeVertexNormals();
+  return new THREE.Mesh(geom);
+}
+
+function quatMul(a, b) {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+
+function quatInv(q) {
+  return [-q[0], -q[1], -q[2], q[3]];
+}
+
+function quatRot(q, v) {
+  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatInv(q));
+  return [p[0], p[1], p[2]];
+}
+
+function parseGlb(buffer) {
+  const view = new DataView(buffer);
+  const jsonLength = view.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, jsonLength)).replaceAll("\0", ""));
+  const binStart = 20 + jsonLength + 8;
+  const bin = new Uint8Array(buffer, binStart);
+  const views = json.bufferViews;
+  const accessors = json.accessors;
+
+  function bytes(accessorIndex) {
+    const accessor = accessors[accessorIndex];
+    const bufferView = views[accessor.bufferView];
+    const start = bufferView.byteOffset || 0;
+    return bin.slice(start, start + bufferView.byteLength);
+  }
+
+  const indexBytes = bytes(0);
+  const indexArray = indexBytes.byteLength / 2 === accessors[0].count
+    ? new Uint16Array(indexBytes.buffer, indexBytes.byteOffset, accessors[0].count)
+    : new Uint32Array(indexBytes.buffer, indexBytes.byteOffset, accessors[0].count);
+  const positions = new Float32Array(bytes(1).buffer, bytes(1).byteOffset, accessors[1].count * 3);
+  const normals = new Float32Array(bytes(2).buffer, bytes(2).byteOffset, accessors[2].count * 3);
+  const joints = new Uint16Array(bytes(3).buffer, bytes(3).byteOffset, accessors[3].count * 4);
+  const weights = new Float32Array(bytes(4).buffer, bytes(4).byteOffset, accessors[4].count * 4);
+  const inverses = new Float32Array(bytes(5).buffer, bytes(5).byteOffset, accessors[5].count * 16);
+
+  // Typed-array views on a sliced Uint8Array can be offset. Copy to be safe.
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions.slice(), 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(normals.slice(), 3));
+  geometry.setAttribute("skinIndex", new THREE.BufferAttribute(joints.slice(), 4));
+  geometry.setAttribute("skinWeight", new THREE.BufferAttribute(weights.slice(), 4));
+  geometry.setIndex(new THREE.BufferAttribute(indexArray.slice(), 1));
+
+  const nodes = json.nodes;
+  const boneOf = new Map();
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (nodes[i].mesh !== undefined) continue;
+    const bone = new THREE.Bone();
+    bone.name = nodes[i].name;
+    if (nodes[i].translation) bone.position.fromArray(nodes[i].translation);
+    if (nodes[i].rotation) bone.quaternion.fromArray(nodes[i].rotation);
+    boneOf.set(i, bone);
+  }
+  for (let i = 0; i < nodes.length; i += 1) {
+    const bone = boneOf.get(i);
+    if (!bone || !nodes[i].children) continue;
+    for (const child of nodes[i].children) {
+      if (boneOf.has(child)) bone.add(boneOf.get(child));
+    }
+  }
+  const skin = json.skins[0];
+  const ordered = skin.joints.map((index) => boneOf.get(index));
+  const inverseMatrices = ordered.map((_, i) => new THREE.Matrix4().fromArray(inverses.slice(i * 16, i * 16 + 16)));
+  const material = new THREE.MeshStandardMaterial({
+    color: "#efe4da",
+    roughness: 0.86,
+    metalness: 0,
+    vertexColors: true,
+  });
+  const skinned = new THREE.SkinnedMesh(geometry, material);
+  skinned.castShadow = true;
+  skinned.frustumCulled = false;
+  skinned.add(boneOf.get(skin.skeleton));
+  const skeleton = new THREE.Skeleton(ordered, inverseMatrices);
+  skinned.bind(skeleton);
+  return { mesh: skinned };
+}
+
+void FLOOR;

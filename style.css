@@ -237,6 +237,36 @@ h1 {
   min-height: 0;
   display: grid;
   place-items: center;
+  position: relative;
+}
+
+#body-view,
+#figure {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+#body-view {
+  min-height: 0;
+}
+
+.body-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.tightness {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.tightness input {
+  width: 100%;
+  accent-color: var(--blush-deep);
 }
 
 .figure-svg {
@@ -539,7 +569,8 @@ h1 {
 
 @media (max-width: 700px) {
   .app { height: auto; min-height: 100dvh; overflow: visible; }
-  .figure-frame { min-height: 62vh; }
+  .figure-frame,
+  #body-view { min-height: 62vh; }
   .walk-note { font-size: 0.78rem; padding-bottom: 8px; }
 }
 

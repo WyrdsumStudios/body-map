@@ -1,6 +1,6 @@
 # Body Map
 
-A personal body-awareness app. Phase 1 is a static site: an adult figure you can turn from front to side to back, with a plain body and a muscle plate. Tap a muscle to read its name and what it does.
+A personal body-awareness app. The main view is a 3D figure you can orbit. A flat map of the original plates is the second tab. Tap a muscle to read its name, mark it stiff or sore, and set how tight it is.
 
 Live site: https://wyrdsumstudios.github.io/body-map/
 
@@ -14,27 +14,42 @@ python3 -m http.server 8765
 
 Open http://127.0.0.1:8765/. Paths are relative, so the same files work on GitHub Pages under `/body-map/`.
 
-Install it from the browser: Add to Home Screen on Android, or Install App in desktop Chrome. The manifest and service worker are at the site root.
+Check the walk without a browser:
 
-## Phase 1
+```bash
+node tools/check_walk3d.mjs
+```
 
-- Base body and muscle plate, front, right and left side, and back
-- Each muscle is its own region, left and right separately
-- Soft, warm interface meant for a tablet and a laptop
+Install it from the browser: Add to Home Screen on Android, or Install App in desktop Chrome.
 
-The front, side, and back plates are original illustrations made for this app. See [CREDITS.md](CREDITS.md). Hip flexors, quadratus lumborum, and the muscles under the base of the skull stay tappable where you can feel them.
+## What is on screen
 
-## Later phases
+- **Body** is the 3D mannequin. **Flat map** is the original front, side, and back plates.
+- Base body and Muscles, plus Front, Side, and Back. On the 3D figure those are camera presets. Reset view returns to a three-quarter view. Drag to orbit, pinch to zoom.
+- Walk plays a stride in place. The speed slider is seconds per stride. Reduced motion starts paused.
+- Tightness, 0–100%, shortens that muscle. Stiff sets 80%. Sore sets 35%. The figure changes because the muscle pulls, and the caption says what changed.
+- Forces draws the bands in tension colours and a few joint arrows.
 
-The screen does not mark pain yet. The data for that is already split out:
+The plates are original illustrations. The 3D mesh is an original mannequin. See [CREDITS.md](CREDITS.md). How the model fits together, and how to add a muscle, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-- `js/muscles.js` names each muscle and records which joint it moves, and what stiffness would do to a stride
-- `js/model.js` holds joint ranges, a walk-cycle curve, and `limitedPose()`, which shortens a range when a muscle is marked stiff
-- `js/records.js` is the shape for a later date-coloured map, notes, and encrypted sync
+## Data
 
-A tight hip flexor is described there as reducing hip extension (the leg swinging back). A one-sided mark is enough for a later walk to become asymmetric. Stretch demonstrations would be another layer on the same figure.
+- `js/muscles.js` names each muscle and keeps the ids (`r-iliopsoas`, and so on)
+- `js/model.js` holds joint ranges, the walk curve, and `limitedPose()`
+- `js/records.js` is the stiff/sore record
+- `js/muscle-data.js` is the 3D path, stiffness, and tone for each of those ids
 
-The figure on screen is the plate in `assets/plates/`. Hit regions live in `js/plates.js`.
+## Next steps
+
+The 3D body is a foundation another person can keep tuning. In roughly this order:
+
+1. Paint better muscle regions, or import a painted region texture, so neighbouring straps stop borrowing each other's skin.
+2. Retune `stiffness`, `tonic`, and `slack` in `js/muscle-data.js` one muscle at a time with Forces on. The hip flexors, hamstrings, calves, QL, and upper traps are the ones the walk already shows.
+3. Add the missing joint axes that are only approximated: hip rotation, shoulder rotation, wrist, and a real scapula. The dof list in `tools/make_body.py` is where a new axis starts.
+4. Let sore marks change the colour and the caption without using the same pull as stiff. Today sore is a milder tightness preset.
+5. Drive the flat-map puppet from the same solved pose, so both tabs agree.
+6. Save tightness in the dated records (`js/records.js`) instead of only in the UI blob, when the history view arrives.
+7. If the mesh needs a different shape, edit `tools/make_body.py` and regenerate. Do not hand-edit `js/rig-generated.js`.
 
 ## Deploy
 

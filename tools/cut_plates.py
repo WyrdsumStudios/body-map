@@ -149,6 +149,21 @@ def cut(image, mask):
     return out
 
 
+def feather_joints(image, mask):
+    """Soften the alpha around each joint so a straight cut does not show."""
+    hard = (mask > 0).astype(np.float32)
+    blurred = cv2.GaussianBlur(hard, (0, 0), 14)
+    zone = np.zeros((H, W), np.float32)
+    for name in ("shoulder", "elbow", "hip", "knee", "ankle"):
+        cv2.circle(zone, PIVOTS[name], 58, 1.0, -1)
+    zone = cv2.GaussianBlur(zone, (0, 0), 8)
+    mixed = hard * (1 - zone) + np.minimum(hard, blurred) * zone
+    plate = image[:, :, 3].astype(np.float32) / 255
+    out = image.copy()
+    out[:, :, 3] = np.clip(mixed * plate * 255, 0, 255).astype(np.uint8)
+    return out
+
+
 def darken(image):
     """Same pastel, about 12% deeper, so the far side is the body and not a shadow."""
     out = image.copy()
@@ -239,9 +254,9 @@ def segments_for(body):
     # A long band swings a chunk of the neighbour off the joint.
     upper = across(upper, arm, elbow[1] - 10, elbow[1] + 42)
     forearm = across(forearm, arm, elbow[1] - 42, elbow[1] + 10)
-    thigh = across(thigh, leg, hip[1] - 18, knee[1] + 34)
-    shank = across(shank, leg, knee[1] - 42, ankle[1] + 18)
-    foot = across(foot, leg, ankle[1] - 30, ankle[1] + 8)
+    thigh = across(thigh, leg, hip[1] - 18, knee[1] + 70)
+    shank = across(shank, leg, knee[1] - 70, ankle[1] + 28)
+    foot = across(foot, leg, ankle[1] - 48, ankle[1] + 8)
     # The trunk keeps the top of the thigh. It does not keep the arm:
     # a copy of the arm on the torso hides the far upper arm and leaves
     # the far hand looking detached at the hip.
@@ -310,6 +325,8 @@ def main():
         pieces = {name: (cut(image, mask), mask) for name, mask in masks.items()}
         layer_info = {}
         for name, (piece, mask) in pieces.items():
+            if name != "trunk":
+                piece = feather_joints(piece, mask)
             x, y, w, h = bbox(mask)
             crop = piece[y:y + h, x:x + w]
             cv2.imwrite(str(OUT / f"side-{layer}-{name}.png"), crop)
