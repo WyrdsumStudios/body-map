@@ -1,0 +1,16 @@
+{
+  "units": "cm",
+  "note": "Default figure. shoulderWidth is biacromial, about 38.5 cm, derived from a 100.3 cm tape around both shoulders. upperArm (29 cm) and underbust (71 cm) are estimates and can be replaced. waist is the number to edit when the middle changes.",
+  "height": 165.1,
+  "shoulderWidth": 38.5,
+  "bust": 81.3,
+  "underbust": 71,
+  "waist": 78.7,
+  "hips": 96.5,
+  "thigh": 53.3,
+  "calf": 35.6,
+  "upperArm": 29,
+  "inseam": 76.2,
+  "legLength": 94.7,
+  "fat": 50
+}

@@ -8,9 +8,10 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { dofApplication, poseWorldPublic, prepareRig } from "./fk.js";
+import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standingPose } from "./fk.js";
 import { musclePathList } from "./muscle-data.js";
-import { assignRegions, musclePolyline } from "./muscle-model.js";
+import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
+import { shapeScales } from "./body-shape.js";
 
 const CREAM = new THREE.Color("#efe4da");
 const BLUSH = new THREE.Color("#c9847c");
@@ -32,6 +33,10 @@ let strand;
 let arrows = [];
 let regionIds = [];
 let baseColors = [];
+let fibre = new Float32Array();
+let edge = new Float32Array();
+let basePositions = null;
+let baseFrames = null;
 let host;
 let onPick = () => {};
 let loopOn = false;
@@ -171,6 +176,8 @@ function resize() {
   const height = Math.max(1, host.clientHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(width, height, false);
+  renderer.domElement.style.width = "100%";
+  renderer.domElement.style.height = "100%";
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
 }
@@ -187,12 +194,116 @@ async function loadMesh() {
   const regions = assignRegions(vertices);
   regionIds = regions.ids;
   baseColors = regions.colors.map((hex) => new THREE.Color(hex));
+  fibre = regions.fibre;
+  edge = regions.edge;
   const colors = new Float32Array(positions.count * 3);
   mesh.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  basePositions = new Float32Array(mesh.geometry.attributes.position.array);
+  baseFrames = captureFrames();
   ready = true;
   paintColors(0);
-  setBodyActive(loopOn || host.offsetParent !== null);
+  if (queuedShape) applyBodyShape(queuedShape);
+  resize();
   setBodyActive(true);
+}
+
+let queuedShape = null;
+
+/** Reshape the mesh and the skeleton. Walk angles, including the lean, stay put. */
+export function applyBodyShape(profile) {
+  if (!mesh || !basePositions || !baseFrames) {
+    queuedShape = profile;
+    return;
+  }
+  applyBodyProfile(profile);
+  clearRestLengths();
+  const after = captureFrames();
+  const scales = shapeScales(profile);
+  const positions = mesh.geometry.attributes.position;
+  const index = mesh.geometry.attributes.skinIndex;
+  const weight = mesh.geometry.attributes.skinWeight;
+  const names = mesh.skeleton.bones.map((bone) => bone.name);
+  const out = new Float32Array(basePositions.length);
+  const count = basePositions.length / 3;
+  for (let i = 0; i < count; i += 1) {
+    const vertex = [basePositions[i * 3], basePositions[i * 3 + 1], basePositions[i * 3 + 2]];
+    const moved = [0, 0, 0];
+    let sum = 0;
+    for (let k = 0; k < 4; k += 1) {
+      const influence = weight.getComponent(i, k);
+      if (influence < 1e-4) continue;
+      const name = names[index.getComponent(i, k)];
+      const from = baseFrames[name];
+      const to = after[name];
+      if (!from || !to) continue;
+      const local = quatRot(quatInv(from.quat), [
+        vertex[0] - from.pos[0],
+        vertex[1] - from.pos[1],
+        vertex[2] - from.pos[2],
+      ]);
+      let girth = to.girth || 1;
+      if (name === "thoracic") {
+        const u = Math.max(0, Math.min(1, local[1] / (from.length || 1)));
+        girth = (scales.underbust || 1) * (1 - u) + (scales.bust || 1) * u;
+      }
+      const along = (to.length || from.length) / (from.length || 1);
+      local[0] *= girth;
+      local[2] *= girth;
+      local[1] *= along;
+      const placed = quatRot(to.quat, local);
+      moved[0] += (to.pos[0] + placed[0]) * influence;
+      moved[1] += (to.pos[1] + placed[1]) * influence;
+      moved[2] += (to.pos[2] + placed[2]) * influence;
+      sum += influence;
+    }
+    if (sum < 1e-4) {
+      out[i * 3] = vertex[0];
+      out[i * 3 + 1] = vertex[1];
+      out[i * 3 + 2] = vertex[2];
+    } else {
+      out[i * 3] = moved[0] / sum;
+      out[i * 3 + 1] = moved[1] / sum;
+      out[i * 3 + 2] = moved[2] / sum;
+    }
+  }
+  positions.array.set(out);
+  positions.needsUpdate = true;
+  mesh.geometry.computeVertexNormals();
+  const rig = prepareRig();
+  for (const bone of mesh.skeleton.bones) {
+    const spec = rig.bones[bone.name];
+    if (!spec) continue;
+    bone.position.fromArray(spec.translation);
+    bone.quaternion.fromArray(spec.restQuat);
+  }
+  mesh.updateMatrixWorld(true);
+  mesh.skeleton.calculateInverses();
+  const regions = assignRegions(packedVertices(out));
+  regionIds = regions.ids;
+  baseColors = regions.colors.map((hex) => new THREE.Color(hex));
+  fibre = regions.fibre;
+  edge = regions.edge;
+}
+
+function captureFrames() {
+  const rig = prepareRig();
+  const world = poseWorldPublic(standingPose());
+  const frames = {};
+  for (const name of rig.order) {
+    frames[name] = {
+      pos: world[name].pos.slice(),
+      quat: world[name].quat.slice(),
+      length: rig.bones[name].length,
+      girth: rig.bones[name].girth || 1,
+    };
+  }
+  return frames;
+}
+
+function packedVertices(array) {
+  const vertices = [];
+  for (let i = 0; i < array.length; i += 3) vertices.push([array[i], array[i + 1], array[i + 2]]);
+  return vertices;
 }
 
 function render() {
@@ -229,26 +340,53 @@ function applyPose(pose) {
   mesh.updateMatrixWorld(true);
 }
 
+function skinMaterial(vertexColors) {
+  return new THREE.MeshPhysicalMaterial({
+    color: vertexColors ? "#ffffff" : "#f6ebe3",
+    roughness: 0.55,
+    metalness: 0,
+    sheen: 0.85,
+    sheenRoughness: 0.32,
+    sheenColor: new THREE.Color("#fff6ef"),
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.65,
+    vertexColors,
+  });
+}
+
+function punchColor(hex, along, border) {
+  const color = new THREE.Color(hex);
+  const hsl = { h: 0, s: 0, l: 0 };
+  color.getHSL(hsl);
+  // The plate palette is pale. Lift the saturation so groups read, and
+  // run a soft stripe along the fibre so a muscle is not a flat patch.
+  const stripe = Math.sin(along * 62);
+  hsl.s = Math.min(0.58, 0.16 + hsl.s * 2.1);
+  hsl.l = 0.64 + stripe * 0.05 - border * 0.07;
+  color.setHSL(hsl.h, hsl.s, Math.max(0.42, Math.min(0.78, hsl.l)));
+  return color;
+}
+
 function paintColors(pulse) {
   const colors = mesh.geometry.attributes.color;
   const muscles = look.layer === "muscles";
+  if (mesh.material.vertexColors !== muscles) {
+    mesh.material = skinMaterial(muscles);
+  }
   for (let i = 0; i < regionIds.length; i += 1) {
     const id = regionIds[i];
     let color = CREAM;
     if (muscles && id) {
-      color = baseColors[i];
+      color = punchColor(baseColors[i].getStyle(), fibre[i] || 0, edge[i] || 0);
       const tight = Number(look.tightness?.[id]) || 0;
       const selected = look.selected === id;
       const glow = look.glow?.[id] ? 0.35 + 0.45 * pulse : 0;
-      const mix = Math.min(0.78, (selected ? 0.62 : 0) + tight * 0.38 + glow);
-      if (mix > 0) color = color.clone().lerp(BLUSH, mix);
+      const mix = Math.min(0.78, (selected ? 0.55 : 0) + tight * 0.34 + glow);
+      if (mix > 0) color.lerp(BLUSH, mix);
     }
     colors.setXYZ(i, color.r, color.g, color.b);
   }
   colors.needsUpdate = true;
-  mesh.material.vertexColors = muscles;
-  mesh.material.color.set(muscles ? "#ffffff" : "#efe4da");
-  mesh.material.needsUpdate = true;
 }
 
 function updateStrands(pose) {
@@ -431,12 +569,7 @@ function parseGlb(buffer) {
   const skin = json.skins[0];
   const ordered = skin.joints.map((index) => boneOf.get(index));
   const inverseMatrices = ordered.map((_, i) => new THREE.Matrix4().fromArray(inverses.slice(i * 16, i * 16 + 16)));
-  const material = new THREE.MeshStandardMaterial({
-    color: "#efe4da",
-    roughness: 0.86,
-    metalness: 0,
-    vertexColors: true,
-  });
+  const material = skinMaterial(true);
   const skinned = new THREE.SkinnedMesh(geometry, material);
   skinned.castShadow = true;
   skinned.frustumCulled = false;

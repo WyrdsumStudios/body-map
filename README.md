@@ -30,7 +30,7 @@ Install it from the browser: Add to Home Screen on Android, or Install App in de
 - Tightness, 0–100%, shortens that muscle. Stiff sets 80%. Sore sets 35%. The figure changes because the muscle pulls, and the caption says what changed.
 - Forces draws the bands in tension colours and a few joint arrows.
 
-The plates are original illustrations. The 3D mesh is an original mannequin. See [CREDITS.md](CREDITS.md). How the model fits together, and how to add a muscle, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The plates are original illustrations. The 3D mesh is the MakeHuman CC0 basemesh, shaped with the young-adult female targets and smoothed into a faceless mannequin. Measurements live in `data/body-profile.json`. See [CREDITS.md](CREDITS.md). How the model fits together, and how to add a muscle, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Data
 

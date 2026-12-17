@@ -10,6 +10,7 @@
  */
 
 import { RIG } from "./rig-generated.js";
+import { shapeScales } from "./body-shape.js";
 
 const AXES = {
   x: [1, 0, 0],
@@ -220,7 +221,12 @@ export function pathPoint(world, point, side) {
   const spec = rig.bones[name];
   const bone = world[name];
   const sideOut = side === "R" ? -1 : 1;
-  const offset = [sideOut * (point.outward || 0), point.up || 0, point.forward || 0];
+  const girth = spec.girth || 1;
+  const offset = [
+    sideOut * (point.outward || 0) * girth,
+    (point.up || 0) * girth,
+    (point.forward || 0) * girth,
+  ];
   const local = [
     dot(offset, spec.bindX),
     dot(offset, spec.bindY) + point.u * spec.length,
@@ -242,6 +248,55 @@ export function dofReport() {
     score: Number(app.score.toFixed(3)),
     moved: app.moved,
   }));
+}
+
+function kindOf(name) {
+  return name.replace(/_[rl]$/, "");
+}
+
+/**
+ * Scale the bind skeleton to a measurement profile.
+ * Angles are untouched, including the forward lean. Calling this with the
+ * default profile restores the generated rig exactly.
+ */
+export function applyBodyProfile(profile) {
+  const rig = prepareRig();
+  if (!rig.original) {
+    rig.original = {};
+    for (const name of rig.order) {
+      const bone = rig.bones[name];
+      rig.original[name] = {
+        translation: bone.translation.slice(),
+        length: bone.length,
+        sole: bone.sole ? bone.sole.slice() : null,
+      };
+    }
+  }
+  const scales = shapeScales(profile || {});
+  for (const name of rig.order) {
+    const bone = rig.bones[name];
+    const orig = rig.original[name];
+    const kind = kindOf(name);
+    const along = scales.length[kind] || scales.height;
+    const across = scales.width[kind] || scales.height;
+    const girth = scales.girth[kind] || scales.fat;
+    // The pelvis translation is the hip height, so it follows leg length.
+    // The pelvis bone itself (up into the waist) follows the torso.
+    const yScale = kind === "pelvis" ? scales.leg : along;
+    const lengthScale = kind === "pelvis" ? scales.torso : along;
+    bone.translation = [orig.translation[0] * across, orig.translation[1] * yScale, orig.translation[2] * scales.height];
+    bone.length = orig.length * lengthScale;
+    bone.girth = girth;
+    if (orig.sole) bone.sole = [orig.sole[0] * girth, orig.sole[1] * along, orig.sole[2] * girth];
+  }
+  rig.standPelvisY = rig.bones.pelvis.translation[1];
+  rig.height = Number(profile.height) / 100 || rig.height;
+  rig.profile = profile;
+  return scales;
+}
+
+export function currentScales() {
+  return prepareRig().profile ? shapeScales(prepareRig().profile) : null;
 }
 
 export function segmentLength(a, b) {

@@ -72,6 +72,12 @@
         </div>
         <button type="button" class="list-toggle" id="list-toggle" aria-expanded="false" aria-controls="muscle-list">Muscle list</button>
         <div id="muscle-list" class="muscle-list" hidden></div>
+        <details id="body-shape" class="body-shape" hidden>
+          <summary>Body shape</summary>
+          <p class="quiet small">Centimetres, except body fat. 50 matches this figure. The walk angles, including the forward lean, stay the same.</p>
+          <div id="shape-fields"></div>
+          <button type="button" id="shape-export">Export JSON</button>
+        </details>
       </aside>
     </div>
   </div>
@@ -80,7 +86,8 @@
     <div class="backdrop" data-close-credits></div>
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="credits-title">
       <h2 id="credits-title">Credits</h2>
-      <p>The 3D figure is an original smooth mannequin made for Body Map. The flat map uses the original front, side, and back plates. Full notes are in the credits.</p>
+      <p>The 3D figure is a MakeHuman base, smoothed into a faceless mannequin. The flat map uses the original plates. Full notes are in the credits.</p>
+      <button type="button" data-open-shape>Body shape</button>
       <p>A few deep muscles, including the hip flexors, quadratus lumborum, rhomboids, and the muscles under the base of the skull, are drawn where you can feel them, even though they sit under another muscle.</p>
       <button type="button" data-close-credits>Close</button>
     </div>
@@ -94,6 +101,6 @@
     }
   }
   </script>
-  <script type="module" src="js/app.js?v=14"></script>
+  <script type="module" src="js/app.js?v=17"></script>
 </body>
 </html>

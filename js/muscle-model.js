@@ -33,6 +33,10 @@ export function pathLength(world, spec, side) {
   return length;
 }
 
+export function clearRestLengths() {
+  restLengths = null;
+}
+
 function ensureRest() {
   if (restLengths) return restLengths;
   const world = poseWorldPublic(standingPose());
@@ -158,36 +162,68 @@ export function assignRegions(vertices) {
   }
   const ids = new Array(vertices.length);
   const colors = new Array(vertices.length);
+  const fibre = new Float32Array(vertices.length);
+  const edge = new Float32Array(vertices.length);
   for (let i = 0; i < vertices.length; i += 1) {
     const v = vertices[i];
     let best = null;
     let bestScore = Infinity;
     let nearest = null;
     let nearestDist = Infinity;
+    let nearestAlong = 0;
+    let bestAlong = 0;
+    let bestRadius = 0.05;
     for (const claim of claims) {
       let dist = Infinity;
+      let along = 0;
       const line = claim.line;
+      let walked = 0;
       for (let s = 0; s < line.length - 1; s += 1) {
-        dist = Math.min(dist, segmentDistance(v, line[s], line[s + 1]));
+        const hit = segmentHit(v, line[s], line[s + 1]);
+        if (hit.dist < dist) {
+          dist = hit.dist;
+          along = walked + hit.travel;
+        }
+        walked += hit.length;
       }
       if (line.length === 1) dist = Math.hypot(v[0] - line[0][0], v[1] - line[0][1], v[2] - line[0][2]);
       if (dist < nearestDist) {
         nearestDist = dist;
         nearest = claim;
+        nearestAlong = along;
       }
       if (dist <= claim.radius) {
         const score = dist - claim.priority * 0.012;
         if (score < bestScore) {
           bestScore = score;
           best = claim;
+          bestAlong = along;
+          bestRadius = claim.radius;
         }
       }
     }
     const winner = best || nearest;
     ids[i] = winner ? winner.id : null;
     colors[i] = winner ? winner.color : "#efe4da";
+    fibre[i] = best ? bestAlong : nearestAlong;
+    edge[i] = best ? Math.min(1, nearestDist / bestRadius) : 1;
   }
-  return { ids, colors };
+  return { ids, colors, fibre, edge };
+}
+
+function segmentHit(point, a, b) {
+  const abx = b[0] - a[0];
+  const aby = b[1] - a[1];
+  const abz = b[2] - a[2];
+  const length = Math.hypot(abx, aby, abz) || 1;
+  const denom = abx * abx + aby * aby + abz * abz || 1;
+  let t = ((point[0] - a[0]) * abx + (point[1] - a[1]) * aby + (point[2] - a[2]) * abz) / denom;
+  if (t < 0) t = 0;
+  if (t > 1) t = 1;
+  const x = a[0] + abx * t - point[0];
+  const y = a[1] + aby * t - point[1];
+  const z = a[2] + abz * t - point[2];
+  return { dist: Math.hypot(x, y, z), travel: t * length, length };
 }
 
 function segmentDistance(point, a, b) {

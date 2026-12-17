@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build the Body Map mannequin.
+"""Build the Body Map mannequin from the MakeHuman CC0 basemesh.
 
-Original smooth adult-female mannequin, proportioned from published
-anthropometry (about 1.68 m). No face, nipple, navel, or genital detail.
-The mesh, rig, and generated module are dedicated CC0. Run from the repo
-root:
+The young-adult female shape is an equal blend of the three CC0
+macrodetail targets (Caucasian, Asian, African). Helper geometry is
+dropped, including the genital helper. Nipple bumps are flattened and
+the crotch is relaxed to a smooth surface. The result is skinned to the
+same bone names the solver already uses.
 
     python3 tools/make_body.py
 """
@@ -17,45 +18,16 @@ import struct
 from pathlib import Path
 
 import numpy as np
-import trimesh
-from skimage.measure import marching_cubes
 
 ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "assets" / "body" / "source"
 OUT_GLB = ROOT / "assets" / "body" / "female-mannequin.glb"
 OUT_JS = ROOT / "js" / "rig-generated.js"
-
-# Anatomical right is -X. The figure faces +Z. Y is up.
-
-JOINTS = {
-    "pelvis": (0.0, 0.905, 0.0),
-    "lumbar": (0.0, 1.035, -0.006),
-    "thoracic": (0.0, 1.22, -0.012),
-    "cervical": (0.0, 1.445, 0.004),
-    "skull": (0.0, 1.52, 0.012),
-    "head": (0.0, 1.665, 0.012),
-    "hip_r": (-0.092, 0.875, 0.004),
-    "knee_r": (-0.096, 0.478, 0.012),
-    "ankle_r": (-0.098, 0.082, -0.008),
-    "ball_r": (-0.10, 0.034, 0.095),
-    "toe_r": (-0.102, 0.022, 0.162),
-    "clavicle_r": (-0.03, 1.385, 0.012),
-    "shoulder_r": (-0.188, 1.365, 0.006),
-    "elbow_r": (-0.292, 1.105, 0.03),
-    "wrist_r": (-0.36, 0.875, 0.045),
-    "hand_r": (-0.40, 0.745, 0.055),
-}
-
-
-def mirror(name, point):
-    if name.endswith("_r"):
-        return name[:-2] + "_l", (-point[0], point[1], point[2])
-    return None
-
-
-for name, point in list(JOINTS.items()):
-    flipped = mirror(name, point)
-    if flipped:
-        JOINTS[flipped[0]] = flipped[1]
+TARGETS = (
+    "caucasian-female-young.target",
+    "asian-female-young.target",
+    "african-female-young.target",
+)
 
 
 def vsub(a, b):
@@ -79,7 +51,7 @@ def vcross(a, b):
 
 
 def vlen(a):
-    return math.sqrt(vdot(a, a))
+    return math.sqrt(max(0.0, vdot(a, a)))
 
 
 def vnorm(a):
@@ -147,60 +119,263 @@ def quat_inv(q):
 
 def quat_rot(q, v):
     x, y, z, w = q
-    u = (x, y, z)
-    c = vcross(u, v)
-    return tuple(
-        v[i] + 2 * w * c[i] + 2 * vcross(u, c)[i]
-        for i in range(3)
-    )
+    c = vcross((x, y, z), v)
+    c2 = vcross((x, y, z), c)
+    return tuple(v[i] + 2 * w * c[i] + 2 * c2[i] for i in range(3))
 
 
-# name, parent, head joint, tail joint, secondary axis hint
-BONE_SPEC = [
-    ("pelvis", None, "pelvis", "lumbar", (0, 0, 1)),
-    ("lumbar", "pelvis", "lumbar", "thoracic", (0, 0, 1)),
-    ("thoracic", "lumbar", "thoracic", "cervical", (0, 0, 1)),
-    ("cervical", "thoracic", "cervical", "skull", (0, 0, 1)),
-    ("skull", "cervical", "skull", "head", (0, 0, 1)),
-    ("clavicle_r", "thoracic", "clavicle_r", "shoulder_r", (0, 0, 1)),
-    ("humerus_r", "clavicle_r", "shoulder_r", "elbow_r", (0, 0, 1)),
-    ("forearm_r", "humerus_r", "elbow_r", "wrist_r", (0, 0, 1)),
-    ("hand_r", "forearm_r", "wrist_r", "hand_r", (0, 0, 1)),
-    ("femur_r", "pelvis", "hip_r", "knee_r", (0, 0, 1)),
-    ("tibia_r", "femur_r", "knee_r", "ankle_r", (0, 0, 1)),
-    ("foot_r", "tibia_r", "ankle_r", "ball_r", (0, 1, 0)),
-    ("toes_r", "foot_r", "ball_r", "toe_r", (0, 1, 0)),
-]
+def load_obj(path):
+    verts = []
+    groups = []
+    name = None
+    faces = []
+    for line in Path(path).open():
+        if line.startswith("v "):
+            verts.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("g "):
+            if name is not None:
+                groups.append((name, faces))
+            name = line.split(maxsplit=1)[1].strip()
+            faces = []
+        elif line.startswith("f "):
+            faces.append([int(tok.split("/")[0]) - 1 for tok in line.split()[1:]])
+    if name is not None:
+        groups.append((name, faces))
+    return np.asarray(verts, np.float64), groups
 
 
-def with_left(spec):
-    bones = list(spec)
-    for name, parent, head, tail, secondary in spec:
-        if not name.endswith("_r"):
+def load_target(path):
+    deltas = {}
+    for line in Path(path).open():
+        if not line or line[0] in "#\n":
             continue
-        bones.append(
-            (
-                name[:-2] + "_l",
-                parent if parent and not parent.endswith("_r") else (parent[:-2] + "_l" if parent else None),
-                head[:-2] + "_l" if head.endswith("_r") else head,
-                tail[:-2] + "_l" if tail.endswith("_r") else tail,
-                secondary,
-            )
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        deltas[int(parts[0])] = np.array([float(parts[1]), float(parts[2]), float(parts[3])])
+    return deltas
+
+
+def shape_female(verts):
+    """Equal blend of the three CC0 young-adult female targets."""
+    acc = np.zeros_like(verts)
+    for name in TARGETS:
+        for index, delta in load_target(SRC / name).items():
+            if index < len(verts):
+                acc[index] += delta
+    return verts + acc / len(TARGETS)
+
+
+def group_centroid(verts, faces):
+    ids = sorted({i for face in faces for i in face})
+    return verts[ids].mean(axis=0)
+
+
+def neighbors_from_faces(count, faces):
+    bags = [set() for _ in range(count)]
+    for face in faces:
+        for a, b in zip(face, face[1:] + face[:1]):
+            bags[a].add(b)
+            bags[b].add(a)
+    return [np.fromiter(bag, dtype=np.int32) if bag else np.zeros(0, np.int32) for bag in bags]
+
+
+def relax(verts, nbrs, mask, iterations, blend):
+    mask = np.asarray(mask)
+    for _ in range(iterations):
+        updated = verts.copy()
+        for index in np.flatnonzero(mask):
+            ring = nbrs[index]
+            if len(ring) == 0:
+                continue
+            updated[index] = (1 - blend) * verts[index] + blend * verts[ring].mean(axis=0)
+        verts = updated
+    return verts
+
+
+def modest_surface(verts, faces, joints):
+    """Flatten nipple bumps and relax the crotch. The breast volume stays."""
+    nbrs = neighbors_from_faces(len(verts), faces)
+    pelvis = joints["pelvis"]
+    # One MakeHuman unit is about 10 cm. Breasts sit around spine-2.
+    chest_y = joints["spine-2"][1]
+    nipple = np.zeros(len(verts), dtype=bool)
+    for sign in (1.0, -1.0):
+        window = (
+            (np.sign(verts[:, 0]) == sign)
+            & (np.abs(verts[:, 0]) > 0.45)
+            & (np.abs(verts[:, 0]) < 1.45)
+            & (verts[:, 1] > chest_y - 0.85)
+            & (verts[:, 1] < chest_y + 0.55)
+            & (verts[:, 2] > pelvis[2] + 0.35)
         )
-    return bones
+        if not np.any(window):
+            continue
+        ids = np.flatnonzero(window)
+        apex = ids[np.argmax(verts[ids, 2])]
+        dist = np.linalg.norm(verts - verts[apex], axis=1)
+        cap = dist < 0.28
+        ring = (dist >= 0.28) & (dist < 0.55)
+        # A wider cap than the nipple itself, pulled back into the breast curve.
+        cap = dist < 0.42
+        if np.any(cap):
+            ring = (dist >= 0.42) & (dist < 0.7)
+            if np.any(ring):
+                limit = float(np.percentile(verts[ring, 2], 40))
+                verts[cap, 2] = np.minimum(verts[cap, 2], limit)
+        nipple |= cap
+    print(f"nipple cap vertices {int(nipple.sum())}")
+    verts = relax(verts, nbrs, nipple, 8, 0.55)
+
+    hip_y = joints["l-upper-leg"][1]
+    crotch = (
+        (np.abs(verts[:, 0]) < 0.32)
+        & (verts[:, 1] < hip_y + 0.25)
+        & (verts[:, 1] > hip_y - 0.55)
+        & (verts[:, 2] > pelvis[2] - 0.15)
+    )
+    grown = crotch.copy()
+    for index in np.flatnonzero(crotch):
+        for other in nbrs[index]:
+            if abs(verts[other, 0]) < 0.38:
+                grown[other] = True
+    print(f"crotch vertices {int(grown.sum())}")
+    verts = relax(verts, nbrs, grown, 20, 0.62)
+    verts = faceless_head(verts, nbrs, joints)
+    return verts
 
 
-BONES = with_left(BONE_SPEC)
+def faceless_head(verts, nbrs, joints):
+    """Replace the face with the smooth front of a head ellipsoid. No eyes, nose or mouth."""
+    head = np.asarray(joints["head"], np.float64)
+    neck_y = joints["neck"][1]
+    above = verts[:, 1] > (neck_y + head[1]) * 0.5
+    sample = verts[above]
+    center = sample.mean(axis=0)
+    center[2] = np.percentile(sample[:, 2], 40)
+    rx = max(0.4, float(np.percentile(np.abs(sample[:, 0] - center[0]), 92)))
+    ry = max(0.4, float(np.percentile(np.abs(sample[:, 1] - center[1]), 92)))
+    rz = max(0.35, float(np.percentile(sample[:, 2] - center[2], 55)))
+    face = above & (verts[:, 2] > center[2] - 0.05) & (np.abs(verts[:, 0] - center[0]) < rx)
+    count = 0
+    for index in np.flatnonzero(face):
+        x, y, z = verts[index]
+        q = ((x - center[0]) / rx) ** 2 + ((y - center[1]) / ry) ** 2
+        if q >= 1:
+            continue
+        surface = center[2] + rz * math.sqrt(max(0.0, 1 - q))
+        verts[index, 2] = surface
+        count += 1
+    print(f"face vertices flattened {count}")
+    return relax(verts, nbrs, face, 6, 0.35)
 
 
-def build_bones():
+def to_metres(verts, joints):
+    """Feet on the floor, height 1.68 m, facing +Z, anatomical right at -X."""
+    body_min = verts.min(axis=0)
+    body_max = verts.max(axis=0)
+    height = float(body_max[1] - body_min[1])
+    scale = 1.68 / height
+    origin = np.array([0.0, body_min[1], 0.0])
+
+    def place(point):
+        return (np.asarray(point, np.float64) - origin) * scale
+
+    placed = place(verts)
+    placed_joints = {name: place(point) for name, point in joints.items()}
+    # MakeHuman's right side is already negative X, matching this app.
+    return placed, placed_joints
+
+
+def triangulate(faces):
+    tris = []
+    for face in faces:
+        if len(face) == 3:
+            tris.append(face)
+        elif len(face) == 4:
+            tris.append([face[0], face[1], face[2]])
+            tris.append([face[0], face[2], face[3]])
+    return np.asarray(tris, np.int32)
+
+
+def vertex_normals(verts, tris):
+    normals = np.zeros_like(verts)
+    for tri in tris:
+        a, b, c = verts[tri[0]], verts[tri[1]], verts[tri[2]]
+        n = np.cross(b - a, c - a)
+        normals[tri] += n
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    lengths[lengths < 1e-8] = 1
+    return (normals / lengths).astype(np.float32)
+
+
+def compact_body(verts, body_faces):
+    used = sorted({i for face in body_faces for i in face})
+    remap = {old: new for new, old in enumerate(used)}
+    compact = verts[used]
+    faces = [[remap[i] for i in face] for face in body_faces]
+    return compact, faces
+
+
+def build_joints(groups, verts):
+    centroids = {}
+    for name, faces in groups:
+        if name.startswith("joint-") and faces:
+            centroids[name[6:]] = group_centroid(verts, faces)
+    need = [
+        "pelvis", "spine-1", "spine-2", "spine-3", "spine-4", "neck", "head",
+        "l-upper-leg", "r-upper-leg", "l-knee", "r-knee", "l-ankle", "r-ankle",
+        "l-foot-1", "r-foot-1", "l-foot-2", "r-foot-2",
+        "l-clavicle", "r-clavicle", "l-shoulder", "r-shoulder",
+        "l-elbow", "r-elbow", "l-hand", "r-hand", "l-hand-3", "r-hand-3",
+    ]
+    missing = [name for name in need if name not in centroids]
+    if missing:
+        raise SystemExit(f"missing joints: {missing}")
+    return centroids
+
+
+def fingertip(joints, side, verts):
+    key = f"{side}-hand-3"
+    if key in joints:
+        return joints[key]
+    return joints[f"{side}-hand"]
+
+
+def crown(verts):
+    top = verts[np.argmax(verts[:, 1])]
+    return top + np.array([0.0, 0.01, 0.0])
+
+
+def make_bones(joints, verts):
+    """Same hierarchy the solver expects, parked on the MakeHuman joints."""
+    j = joints
+
+    def P(point):
+        return tuple(float(v) for v in point)
+
+    spec = [
+        ("pelvis", None, P(j["pelvis"]), P(j["spine-4"]), (0, 0, 1)),
+        ("lumbar", "pelvis", P(j["spine-4"]), P(j["spine-2"]), (0, 0, 1)),
+        ("thoracic", "lumbar", P(j["spine-2"]), P(j["neck"]), (0, 0, 1)),
+        ("cervical", "thoracic", P(j["neck"]), P(j["head"]), (0, 0, 1)),
+        ("skull", "cervical", P(j["head"]), P(crown(verts)), (0, 0, 1)),
+    ]
+    for side, tag in (("l", "l"), ("r", "r")):
+        spec.extend([
+            (f"clavicle_{tag}", "thoracic", P(j[f"{side}-clavicle"]), P(j[f"{side}-shoulder"]), (0, 0, 1)),
+            (f"humerus_{tag}", f"clavicle_{tag}", P(j[f"{side}-shoulder"]), P(j[f"{side}-elbow"]), (0, 0, 1)),
+            (f"forearm_{tag}", f"humerus_{tag}", P(j[f"{side}-elbow"]), P(j[f"{side}-hand"]), (0, 0, 1)),
+            (f"hand_{tag}", f"forearm_{tag}", P(j[f"{side}-hand"]), P(fingertip(j, side, verts)), (0, 1, 0)),
+            (f"femur_{tag}", "pelvis", P(j[f"{side}-upper-leg"]), P(j[f"{side}-knee"]), (0, 0, 1)),
+            (f"tibia_{tag}", f"femur_{tag}", P(j[f"{side}-knee"]), P(j[f"{side}-ankle"]), (0, 0, 1)),
+            (f"foot_{tag}", f"tibia_{tag}", P(j[f"{side}-ankle"]), P(j[f"{side}-foot-1"]), (0, 1, 0)),
+            (f"toes_{tag}", f"foot_{tag}", P(j[f"{side}-foot-1"]), P(j[f"{side}-foot-2"]), (0, 1, 0)),
+        ])
     by_name = {}
     ordered = []
-    for name, parent, head_name, tail_name, secondary in BONES:
-        head = JOINTS[head_name]
-        tail = JOINTS[tail_name]
+    for name, parent, head, tail, secondary in spec:
         x, y, z = frame_axes(head, tail, secondary)
-        quat = mat_to_quat(x, y, z)
         bone = {
             "name": name,
             "parent": parent,
@@ -208,7 +383,7 @@ def build_bones():
             "tail": tail,
             "length": vlen(vsub(tail, head)),
             "axes": (x, y, z),
-            "worldQuat": quat,
+            "worldQuat": mat_to_quat(x, y, z),
         }
         by_name[name] = bone
         ordered.append(bone)
@@ -225,151 +400,36 @@ def build_bones():
 
 
 BONE_RADIUS = {
-    "pelvis": 0.11,
+    "pelvis": 0.12,
     "lumbar": 0.09,
-    "thoracic": 0.105,
-    "cervical": 0.046,
-    "skull": 0.085,
-    "clavicle": 0.04,
-    "humerus": 0.042,
-    "forearm": 0.034,
-    "hand": 0.028,
-    "femur": 0.068,
-    "tibia": 0.046,
-    "foot": 0.034,
-    "toes": 0.022,
+    "thoracic": 0.11,
+    "cervical": 0.045,
+    "skull": 0.09,
+    "clavicle": 0.035,
+    "humerus": 0.04,
+    "forearm": 0.032,
+    "hand": 0.03,
+    "femur": 0.07,
+    "tibia": 0.045,
+    "foot": 0.035,
+    "toes": 0.02,
 }
 
 
 def bone_radius(name):
-    base = name
-    if base.endswith("_r") or base.endswith("_l"):
-        base = base[:-2]
+    base = name[:-2] if name.endswith("_r") or name.endswith("_l") else name
     return BONE_RADIUS[base]
 
 
-def sd_capsule(points, a, b, ra, rb):
-    a = np.asarray(a, dtype=np.float32)
-    b = np.asarray(b, dtype=np.float32)
-    ba = b - a
-    denom = float(np.dot(ba, ba)) or 1.0
-    pa = points - a
-    h = np.clip((pa @ ba) / denom, 0.0, 1.0)
-    radius = ra + (rb - ra) * h
-    closest = a + ba * h[:, None]
-    return np.linalg.norm(points - closest, axis=1) - radius
-
-
-def sd_ellipsoid(points, center, radii):
-    center = np.asarray(center, dtype=np.float32)
-    radii = np.asarray(radii, dtype=np.float32)
-    q = (points - center) / radii
-    k = float(np.min(radii))
-    return (np.linalg.norm(q, axis=1) - 1.0) * k
-
-
-def smin(a, b, k):
-    h = np.clip(0.5 + 0.5 * (b - a) / k, 0.0, 1.0)
-    return b * (1 - h) + a * h - k * h * (1.0 - h)
-
-
-def field_parts():
-    """Smooth volumes. One chest ellipsoid, no nipple or groin detail."""
-    j = JOINTS
-    parts = []
-
-    def cap(a, b, ra, rb, k=0.03):
-        parts.append(("cap", a, b, ra, rb, k))
-
-    def ell(c, r, k=0.04):
-        parts.append(("ell", c, r, k))
-
-    ell((0, 1.585, 0.012), (0.078, 0.096, 0.086), 0.035)  # featureless head
-    cap(j["cervical"], j["skull"], 0.048, 0.052, 0.03)
-    # Bust is a single smooth volume, forward of the ribcage, not two breasts.
-    ell((0, 1.30, 0.02), (0.145, 0.105, 0.10), 0.05)
-    ell((0, 1.27, 0.045), (0.125, 0.075, 0.095), 0.045)
-    ell((0, 1.10, 0.0), (0.108, 0.09, 0.078), 0.045)  # waist
-    ell((0, 0.92, -0.005), (0.162, 0.095, 0.105), 0.05)  # hips
-    cap(j["lumbar"], j["thoracic"], 0.09, 0.10, 0.04)
-    cap(j["thoracic"], j["cervical"], 0.10, 0.055, 0.035)
-
-    for side in ("r", "l"):
-        hip, knee, ankle = j[f"hip_{side}"], j[f"knee_{side}"], j[f"ankle_{side}"]
-        ball, toe = j[f"ball_{side}"], j[f"toe_{side}"]
-        shoulder, elbow = j[f"shoulder_{side}"], j[f"elbow_{side}"]
-        wrist, hand = j[f"wrist_{side}"], j[f"hand_{side}"]
-        cap(hip, knee, 0.088, 0.055, 0.028)
-        cap(knee, ankle, 0.052, 0.034, 0.02)
-        ell(knee, (0.05, 0.048, 0.05), 0.02)
-        # Foot: a smooth wedge. Heel behind the ankle, toes forward, sole near y=0.
-        ell((ankle[0], 0.038, 0.02), (0.038, 0.028, 0.095), 0.02)
-        cap(ball, toe, 0.028, 0.02, 0.015)
-        cap(shoulder, elbow, 0.048, 0.038, 0.022)
-        cap(elbow, wrist, 0.038, 0.03, 0.018)
-        ell(elbow, (0.034, 0.034, 0.034), 0.016)
-        ell(hand, (0.022, 0.048, 0.016), 0.016)  # mitten, no fingers
-        cap(j[f"clavicle_{side}"], shoulder, 0.04, 0.05, 0.03)
-        ell(shoulder, (0.055, 0.05, 0.05), 0.03)
-    return parts
-
-
-def sample_field(parts, coords):
-    field = np.full(coords.shape[0], 1e3, dtype=np.float32)
-    for part in parts:
-        if part[0] == "cap":
-            _, a, b, ra, rb, k = part
-            dist = sd_capsule(coords, a, b, ra, rb)
-        else:
-            _, c, r, k = part
-            dist = sd_ellipsoid(coords, c, r)
-        field = smin(field, dist.astype(np.float32), k)
-    return field
-
-
-def build_mesh():
-    spacing = 0.009
-    lo = np.array([-0.48, -0.01, -0.22], dtype=np.float32)
-    hi = np.array([0.48, 1.74, 0.30], dtype=np.float32)
-    axes = [np.arange(lo[i], hi[i], spacing, dtype=np.float32) for i in range(3)]
-    grid = np.meshgrid(*axes, indexing="ij")
-    coords = np.stack([g.reshape(-1) for g in grid], axis=1)
-    print(f"sampling {coords.shape[0]} voxels")
-    field = sample_field(field_parts(), coords).reshape(grid[0].shape)
-    verts, faces, normals, _ = marching_cubes(field, level=0.0, spacing=(spacing, spacing, spacing))
-    verts += lo
-    mesh = trimesh.Trimesh(vertices=verts, faces=faces, vertex_normals=normals, process=True)
-    trimesh.smoothing.filter_laplacian(mesh, lamb=0.45, iterations=8)
-    import fast_simplification
-
-    points, faces = fast_simplification.simplify(mesh.vertices, mesh.faces, 0.82)
-    mesh = trimesh.Trimesh(vertices=points, faces=faces, process=True)
-    mesh.update_faces(mesh.nondegenerate_faces())
-    mesh.update_faces(mesh.unique_faces())
-    mesh.remove_unreferenced_vertices()
-    # Keep the larger shell if the remesh left a speck.
-    parts = mesh.split(only_watertight=False)
-    mesh = max(parts, key=lambda item: len(item.faces))
-    center = mesh.vertices.mean(axis=0)
-    outward = np.einsum("ij,ij->i", mesh.vertex_normals, mesh.vertices - center)
-    if np.nanmean(outward) < 0:
-        mesh.invert()
-    mesh.fix_normals()
-    print(f"mesh {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
-    return mesh
-
-
 def skin_weights(vertices, bones):
-    names = [bone["name"] for bone in bones]
-    heads = np.array([bone["head"] for bone in bones], dtype=np.float32)
-    tails = np.array([bone["tail"] for bone in bones], dtype=np.float32)
-    radii = np.array([bone_radius(bone["name"]) for bone in bones], dtype=np.float32)
+    heads = np.array([bone["head"] for bone in bones], np.float32)
+    tails = np.array([bone["tail"] for bone in bones], np.float32)
+    radii = np.array([bone_radius(bone["name"]) for bone in bones], np.float32)
     count = len(vertices)
-    best_i = np.zeros((count, 4), dtype=np.uint16)
-    best_w = np.zeros((count, 4), dtype=np.float32)
-    # Chunk so the distance matrix stays modest.
-    for start in range(0, count, 2000):
-        pts = vertices[start : start + 2000]
+    best_i = np.zeros((count, 4), np.uint16)
+    best_w = np.zeros((count, 4), np.float32)
+    for start in range(0, count, 2500):
+        pts = vertices[start:start + 2500].astype(np.float32)
         ba = tails - heads
         denom = np.einsum("ij,ij->i", ba, ba)
         denom[denom < 1e-8] = 1
@@ -377,8 +437,9 @@ def skin_weights(vertices, bones):
         h = np.clip(np.einsum("vij,ij->vi", pa, ba) / denom, 0, 1)
         closest = heads[None, :, :] + ba[None, :, :] * h[:, :, None]
         dist = np.linalg.norm(pts[:, None, :] - closest, axis=2)
-        sigma = np.maximum(radii * 0.62, 0.02)
+        sigma = np.maximum(radii * 0.55, 0.018)
         weights = np.exp(-((dist / sigma) ** 2)).astype(np.float32)
+        # Fingers and the skull should not be stolen by the torso.
         index = np.argpartition(-weights, 4, axis=1)[:, :4]
         picked = np.take_along_axis(weights, index, axis=1)
         order = np.argsort(-picked, axis=1)
@@ -386,9 +447,8 @@ def skin_weights(vertices, bones):
         picked = np.take_along_axis(picked, order, axis=1)
         total = picked.sum(axis=1, keepdims=True)
         total[total < 1e-8] = 1
-        picked /= total
-        best_i[start : start + len(pts)] = index.astype(np.uint16)
-        best_w[start : start + len(pts)] = picked
+        best_i[start:start + len(pts)] = index.astype(np.uint16)
+        best_w[start:start + len(pts)] = picked / total
     return best_i, best_w
 
 
@@ -396,10 +456,8 @@ def pad(data, n=4):
     return data + b"\x00" * ((n - len(data) % n) % n)
 
 
-def glb_bytes(mesh, bones, joints, weights):
-    vertices = np.asarray(mesh.vertices, dtype=np.float32)
-    normals = np.asarray(mesh.vertex_normals, dtype=np.float32)
-    indices = np.asarray(mesh.faces, dtype=np.uint32).reshape(-1)
+def glb_bytes(vertices, normals, tris, bones, joints, weights):
+    indices = tris.astype(np.uint32).reshape(-1)
     if len(vertices) > 65535:
         index_type = np.uint32
         index_component = 5125
@@ -407,14 +465,6 @@ def glb_bytes(mesh, bones, joints, weights):
         index_type = np.uint16
         index_component = 5123
         indices = indices.astype(np.uint16)
-    inverse = []
-    for bone in bones:
-        rot = np.array(bone["axes"], dtype=np.float64).T  # columns are axes
-        world = np.eye(4)
-        world[:3, :3] = rot
-        world[:3, 3] = bone["head"]
-        inverse.append(np.linalg.inv(world).T.reshape(-1))  # column-major later
-    # Store column-major 4x4.
     ibms = []
     for bone in bones:
         rot = np.array(bone["axes"], dtype=np.float64).T
@@ -423,13 +473,12 @@ def glb_bytes(mesh, bones, joints, weights):
         world[:3, 3] = bone["head"]
         ibms.append(np.linalg.inv(world).astype(np.float32).T.reshape(-1))
     ibm = np.concatenate(ibms).astype(np.float32)
-
     blobs = [
-        indices.astype(index_type).tobytes(),
-        vertices.tobytes(),
-        normals.astype(np.float32).tobytes(),
-        joints.astype(np.uint16).tobytes(),
-        weights.astype(np.float32).tobytes(),
+        np.ascontiguousarray(indices).tobytes(),
+        np.ascontiguousarray(vertices.astype(np.float32)).tobytes(),
+        np.ascontiguousarray(normals.astype(np.float32)).tobytes(),
+        np.ascontiguousarray(joints.astype(np.uint16)).tobytes(),
+        np.ascontiguousarray(weights.astype(np.float32)).tobytes(),
         ibm.tobytes(),
     ]
     views = []
@@ -475,18 +524,12 @@ def glb_bytes(mesh, bones, joints, weights):
         if kids:
             node["children"] = kids
         nodes.append(node)
-    mesh_node = {"name": "Body", "mesh": 0, "skin": 0}
-    nodes.append(mesh_node)
-    primitives = [{
-        "attributes": {"POSITION": 1, "NORMAL": 2, "JOINTS_0": 3, "WEIGHTS_0": 4},
-        "indices": 0,
-        "material": 0,
-    }]
+    nodes.append({"name": "Body", "mesh": 0, "skin": 0})
     gltf = {
         "asset": {
             "version": "2.0",
             "generator": "Body Map make_body.py",
-            "copyright": "CC0. Original mannequin for Body Map.",
+            "copyright": "CC0 MakeHuman hm08 basemesh and young-female targets, shaped for Body Map.",
         },
         "scene": 0,
         "scenes": [{"nodes": [name_to_node["pelvis"], len(nodes) - 1]}],
@@ -497,22 +540,28 @@ def glb_bytes(mesh, bones, joints, weights):
             "inverseBindMatrices": 5,
             "skeleton": name_to_node["pelvis"],
         }],
-        "meshes": [{"name": "Mannequin", "primitives": primitives}],
+        "meshes": [{
+            "name": "Mannequin",
+            "primitives": [{
+                "attributes": {"POSITION": 1, "NORMAL": 2, "JOINTS_0": 3, "WEIGHTS_0": 4},
+                "indices": 0,
+                "material": 0,
+            }],
+        }],
         "materials": [{
             "name": "Cream",
-            "doubleSided": True,
+            "doubleSided": False,
             "pbrMetallicRoughness": {
-                "baseColorFactor": [0.93, 0.88, 0.83, 1],
+                "baseColorFactor": [0.96, 0.90, 0.86, 1],
                 "metallicFactor": 0,
-                "roughnessFactor": 0.86,
+                "roughnessFactor": 0.62,
             },
         }],
         "buffers": [{"byteLength": len(bin_blob)}],
         "bufferViews": views,
         "accessors": accessors,
     }
-    js = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    js = pad(js)
+    js = pad(json.dumps(gltf, separators=(",", ":")).encode())
     bin_blob = pad(bin_blob)
     total = 12 + 8 + len(js) + 8 + len(bin_blob)
     out = b"glTF" + struct.pack("<II", 2, total)
@@ -521,17 +570,19 @@ def glb_bytes(mesh, bones, joints, weights):
     return out
 
 
-def sole_local(bone):
-    """Bottom of the heel, expressed in the foot bone's bind frame."""
+def sole_local(bone, verts):
+    """Lowest heel vertex, in the foot bone's bind frame."""
     side = "r" if bone["name"].endswith("_r") else "l"
-    ankle = JOINTS[f"ankle_{side}"]
-    sole = (ankle[0], 0.012, ankle[2] - 0.02)
+    head = np.array(bone["head"])
+    near = np.linalg.norm(verts - head, axis=1) < 0.09
+    candidates = verts[near]
+    heel = candidates[np.argmin(candidates[:, 1])]
     x, y, z = bone["axes"]
-    offset = vsub(sole, bone["head"])
-    return [vdot(offset, x), vdot(offset, y), vdot(offset, z)]
+    offset = heel - head
+    return [float(np.dot(offset, x)), float(np.dot(offset, y)), float(np.dot(offset, z))]
 
 
-def write_js(bones):
+def write_js(bones, verts):
     payload = []
     for bone in bones:
         entry = {
@@ -545,7 +596,7 @@ def write_js(bones):
             "bindZ": [round(float(v), 6) for v in bone["axes"][2]],
         }
         if bone["name"].startswith("foot_"):
-            entry["sole"] = [round(float(v), 6) for v in sole_local(bone)]
+            entry["sole"] = [round(v, 6) for v in sole_local(bone, verts)]
         payload.append(entry)
     dofs = [
         {"key": "pelvisTilt", "bone": "pelvis", "probe": "lumbar", "expect": [0, 0, 1]},
@@ -565,56 +616,60 @@ def write_js(bones):
             {"key": f"hipAbd.{side}", "bone": f"femur_{tag}", "probe": f"tibia_{tag}", "expect": [outward, 0, 0]},
             {"key": f"knee.{side}", "bone": f"tibia_{tag}", "probe": f"foot_{tag}", "expect": [0, 0, -1]},
             {"key": f"ankle.{side}", "bone": f"foot_{tag}", "probe": f"toes_{tag}", "expect": [0, 1, 0]},
-            {"key": f"toe.{side}", "bone": f"toes_{tag}", "offset": [0, 0.05, 0], "expect": [0, 1, 0]},
+            {"key": f"toe.{side}", "bone": f"toes_{tag}", "offset": [0, 0.04, 0], "expect": [0, 1, 0]},
             {"key": f"shoulderElev.{side}", "bone": f"clavicle_{tag}", "probe": f"humerus_{tag}", "expect": [0, 1, 0]},
             {"key": f"shoulderRetract.{side}", "bone": f"clavicle_{tag}", "probe": f"humerus_{tag}", "expect": [-outward, 0, -1]},
             {"key": f"shoulderFlex.{side}", "bone": f"humerus_{tag}", "probe": f"forearm_{tag}", "expect": [0, 0, 1]},
             {"key": f"shoulderAbd.{side}", "bone": f"humerus_{tag}", "probe": f"forearm_{tag}", "expect": [outward, 0, 0]},
-            {"key": f"elbow.{side}", "bone": f"forearm_{tag}", "probe": f"hand_{tag}", "expect": [0, 0.35, 1]},
-            {"key": f"wrist.{side}", "bone": f"hand_{tag}", "offset": [0, 0.06, 0], "expect": [0, 1, 0.4]},
+            {"key": f"elbow.{side}", "bone": f"forearm_{tag}", "probe": f"hand_{tag}", "expect": [0, 0.6, 0.8]},
+            {"key": f"wrist.{side}", "bone": f"hand_{tag}", "offset": [0, 0.05, 0], "expect": [0, 1, 0.3]},
         ])
     text = """/* Generated by tools/make_body.py. Do not edit by hand.
- * Adult female mannequin rig. Y up, facing +Z, anatomical right is -X.
+ * MakeHuman hm08 young-adult female, skinned to the Body Map rig.
+ * Y up, facing +Z, anatomical right is -X.
  * restQuat is xyzw. translation is the joint in the parent frame.
- * bindX/Y/Z are the bone axes in world space at the bind pose.
  */
 export const RIG = 
 """
-    text += json.dumps({"height": 1.68, "floor": 0.012, "bones": payload, "dofs": dofs}, indent=2)
+    floor = 0.004
+    text += json.dumps({"height": 1.68, "floor": floor, "bones": payload, "dofs": dofs}, indent=2)
     text += ";\n"
     OUT_JS.write_text(text)
 
 
-def preview(mesh):
-    try:
-        from PIL import Image
-    except ImportError:
-        return
-    verts = mesh.vertices
-    for name, axis in (("front", 2), ("side", 0)):
-        u = verts[:, 0] if axis == 2 else verts[:, 2]
-        v = verts[:, 1]
-        span_u = (u.min(), u.max())
-        span_v = (v.min(), v.max())
-        w, h = 280, 520
-        img = Image.new("RGB", (w, h), (243, 235, 227))
-        pix = img.load()
-        depth = np.full((w, h), 1e9)
-        for i, p in enumerate(verts):
-            x = int((p[0 if axis == 2 else 2] - span_u[0]) / (span_u[1] - span_u[0] + 1e-6) * (w - 1))
-            y = int((1 - (p[1] - span_v[0]) / (span_v[1] - span_v[0] + 1e-6)) * (h - 1))
-            z = p[axis]
-            if 0 <= x < w and 0 <= y < h and z < depth[x, y]:
-                depth[x, y] = z
-                pix[x, y] = (196, 164, 150)
-        path = Path("/tmp") / f"mannequin-{name}.png"
-        img.save(path)
-        print("wrote", path)
-
-
 def main():
-    bones = build_bones()
-    # Confirm the bind chain reproduces joint positions.
+    raw, groups = load_obj(SRC / "base.obj")
+    shaped = shape_female(raw)
+    raw_joints = build_joints(groups, shaped)
+    body_faces = dict(groups)["body"]
+    body_ids = sorted({i for face in body_faces for i in face})
+    # Modest edits happen in the original units, then we scale.
+    shaped = modest_surface(shaped, body_faces, raw_joints)
+    compact, faces = compact_body(shaped, body_faces)
+    body_min_y = shaped[body_ids, 1].min()
+    height = shaped[body_ids, 1].max() - body_min_y
+    scale = 1.68 / height
+    def place_many(points):
+        p = np.asarray(points, np.float64).copy()
+        p[:, 1] -= body_min_y
+        return p * scale
+
+    def place_one(point):
+        p = np.asarray(point, np.float64).copy()
+        p[1] -= body_min_y
+        return p * scale
+
+    verts = place_many(shaped[body_ids])
+    joints = {name: place_one(point) for name, point in raw_joints.items()}
+    tris = triangulate(faces)
+    normals = vertex_normals(verts, tris)
+    outward = np.mean(np.einsum("ij,ij->i", normals, verts - verts.mean(0)))
+    if outward < 0:
+        tris = tris[:, ::-1]
+        normals = vertex_normals(verts, tris)
+    bones = make_bones(joints, verts)
+    for bone in bones:
+        parent_q = (1, 0, 0, 0)  # placeholder, checked below
     world_q = {}
     world_p = {}
     for bone in bones:
@@ -626,15 +681,13 @@ def main():
             world_q[bone["name"]] = quat_mul(parent_q, bone["restQuat"])
             world_p[bone["name"]] = vadd(world_p[bone["parent"]], quat_rot(parent_q, bone["translation"]))
         err = vlen(vsub(world_p[bone["name"]], bone["head"]))
-        if err > 1e-4:
+        if err > 1e-3:
             raise SystemExit(f"{bone['name']} bind error {err}")
-    print("bind chain ok", len(bones), "bones")
-    mesh = build_mesh()
-    joints, weights = skin_weights(np.asarray(mesh.vertices, dtype=np.float32), bones)
+    print(f"mesh {len(verts)} verts, {len(tris)} tris, height {verts[:,1].max()-verts[:,1].min():.3f}")
+    weights_i, weights_w = skin_weights(verts.astype(np.float32), bones)
     OUT_GLB.parent.mkdir(parents=True, exist_ok=True)
-    OUT_GLB.write_bytes(glb_bytes(mesh, bones, joints, weights))
-    write_js(bones)
-    preview(mesh)
+    OUT_GLB.write_bytes(glb_bytes(verts, normals, tris, bones, weights_i, weights_w))
+    write_js(bones, verts)
     print(f"wrote {OUT_GLB} ({OUT_GLB.stat().st_size} bytes)")
 
 

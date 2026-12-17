@@ -3,8 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=14";
-import { solveFrame, solveRest } from "./solver.js?v=14";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=17";
+import { solveFrame, solveRest } from "./solver.js?v=17";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=17";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -60,7 +61,66 @@ bindServiceWorker();
 checkModel();
 loadPuppet();
 mountBody(bodyHost, (id) => select(id));
+loadShape();
 render();
+
+function loadShape() {
+  const panel = document.getElementById("body-shape");
+  const params = new URLSearchParams(location.search);
+  if (params.get("shape") === "1") panel.hidden = false;
+  const fields = document.getElementById("shape-fields");
+  let profile = { ...BASE_PROFILE };
+  try {
+    const saved = JSON.parse(localStorage.getItem("body-map-shape") || "null");
+    if (saved) profile = { ...profile, ...saved };
+  } catch {
+    /* private mode */
+  }
+  fetch("data/body-profile.json")
+    .then((response) => response.json())
+    .then((file) => {
+      if (!localStorage.getItem("body-map-shape")) profile = { ...BASE_PROFILE, ...file };
+    })
+    .catch(() => {})
+    .finally(() => {
+      buildShape(fields, profile);
+      applyBodyShape(profile);
+      syncBody();
+    });
+}
+
+function buildShape(fields, profile) {
+  fields.replaceChildren();
+  for (const [key, label, min, max, step] of SHAPE_FIELDS) {
+    const row = document.createElement("label");
+    row.className = "shape-row";
+    const name = document.createElement("span");
+    name.textContent = label;
+    const input = document.createElement("input");
+    input.type = "range";
+    input.min = String(min);
+    input.max = String(max);
+    input.step = String(step);
+    input.value = String(profile[key] ?? BASE_PROFILE[key]);
+    input.dataset.shape = key;
+    input.setAttribute("aria-label", label);
+    const read = document.createElement("span");
+    read.textContent = input.value;
+    input.addEventListener("input", () => {
+      read.textContent = input.value;
+      const next = profileFromForm(document.getElementById("body-shape"));
+      try {
+        localStorage.setItem("body-map-shape", JSON.stringify(next));
+      } catch {
+        /* private mode */
+      }
+      applyBodyShape(next);
+      syncBody();
+    });
+    row.append(name, input, read);
+    fields.appendChild(row);
+  }
+}
 
 function restore() {
   try {
@@ -236,6 +296,16 @@ function bindControls() {
   });
   document.getElementById("credits-open").addEventListener("click", () => {
     document.getElementById("credits").hidden = false;
+  });
+  document.querySelector("[data-open-shape]").addEventListener("click", () => {
+    const panel = document.getElementById("body-shape");
+    panel.hidden = false;
+    panel.open = true;
+    document.getElementById("credits").hidden = true;
+    panel.scrollIntoView({ block: "nearest" });
+  });
+  document.getElementById("shape-export").addEventListener("click", () => {
+    downloadProfile(profileFromForm(document.getElementById("body-shape")));
   });
   document.querySelectorAll("[data-close-credits]").forEach((node) => {
     node.addEventListener("click", () => {

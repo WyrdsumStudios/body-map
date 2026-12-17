@@ -269,6 +269,40 @@ h1 {
   accent-color: var(--blush-deep);
 }
 
+.body-shape {
+  margin-top: 12px;
+  padding: 10px 4px 4px;
+}
+
+.body-shape summary {
+  cursor: pointer;
+  color: var(--sage);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+}
+
+.shape-row {
+  display: grid;
+  grid-template-columns: 7.2rem 1fr 3.2rem;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.shape-row input { width: 100%; accent-color: var(--blush-deep); }
+
+#shape-export {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 999px;
+  min-height: 40px;
+  padding: 0 14px;
+}
+
 .figure-svg {
   width: auto;
   height: 100%;

@@ -59,7 +59,10 @@ function checkSet(label, tightness, kneeLimit) {
   return set;
 }
 
-const easy = checkSet("easy", {}, 18);
+// The MakeHuman feet are a little longer than the first mannequin, so the
+// planted stance knee sits a couple of degrees higher. It is still the
+// straight leg; the swing knee stays up near 60°.
+const easy = checkSet("easy", {}, 22);
 const held = checkSet("stiff", stiff, 24);
 const easyBack = solveFrame(0.62, {});
 const stiffBack = solveFrame(0.62, stiff);

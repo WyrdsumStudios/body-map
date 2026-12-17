@@ -76,6 +76,12 @@ Tapping raycasts a CPU-skinned copy of the current pose, so a hit during a strid
 
 `tools/make_body.py` rebuilds the mesh and `js/rig-generated.js` together. Change a joint there, not by hand in the generated file, or the skin and the solver will disagree.
 
+## Body shape
+
+`data/body-profile.json` is the measurement file, in centimetres. The hidden Body shape panel (open it from Credits, or add `?shape=1`) edits those numbers and can export the JSON. At the default values every scale is 1, so the skeleton and the forward-lean angles are exactly the generated rig.
+
+`js/body-shape.js` turns the numbers into per-bone length, width and girth multipliers. `applyBodyProfile()` in `js/fk.js` writes those onto the bind skeleton. Muscle attachments are the same fractions along each bone; their outward offset is multiplied by that bone's girth, so the moment arm grows and shrinks with the limb. Changing a measurement does not change the walk angles.
+
 ## What is deliberately simple
 
 - One or two degrees of freedom per joint, not a full shoulder complex.
