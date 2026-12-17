@@ -3,8 +3,9 @@
  *
  * Measurements are centimetres in data/body-profile.json. The sliders
  * edit a copy of that file. BASE_PROFILE is the unscaled mesh, so the
- * file's numbers reshape it. Walk angles, including the forward lean, do
- * not change when the measurements change.
+ * file's numbers reshape it. Walk joint curves stay the same. The resting
+ * pelvic tilt and lumbar arch come from profile.posture, and a tight hip
+ * flexor still pulls that tilt further forward.
  *
  * Height and leg length scale bone translations. Bust, waist, hips and the
  * limb girths scale the distance of each vertex and each muscle attachment
@@ -14,7 +15,7 @@
 // Measured off the unscaled MakeHuman mesh. Ratios are profile ÷ these.
 export const BASE_PROFILE = {
   height: 168,
-  shoulderWidth: 33,
+  biacromialCm: 33,
   bust: 91,
   underbust: 70,
   waist: 70,
@@ -29,7 +30,7 @@ export const BASE_PROFILE = {
 
 export const SHAPE_FIELDS = [
   ["height", "Height", 150, 185, 0.5],
-  ["shoulderWidth", "Shoulders", 32, 46, 0.5],
+  ["biacromialCm", "Shoulders", 32, 48, 0.5],
   ["bust", "Bust", 75, 120, 0.5],
   ["underbust", "Underbust", 65, 105, 0.5],
   ["waist", "Waist", 58, 110, 0.5],
@@ -61,11 +62,16 @@ export function shapeScales(profile) {
   const leg = ratio(profile, "legLength");
   const inseam = ratio(profile, "inseam");
   const torso = (Number(profile.height) - Number(profile.legLength)) / (BASE_PROFILE.height - BASE_PROFILE.legLength);
-  const shoulder = ratio(profile, "shoulderWidth");
+  const shoulder = ratio(profile, "biacromialCm");
   const hips = ratio(profile, "hips");
   const fat = fatScale(profile);
   const bust = ratio(profile, "bust") * fat;
   const underbust = ratio(profile, "underbust") * fat;
+  const waistRatio = ratio(profile, "waist") * fat;
+  // The soft belly sits forward of the ribs. A smaller waist pulls it back.
+  const belly = Math.max(0, waistRatio - 0.96) * 0.22;
+  // Glutes and the top of the thigh project back a little past the hip tape.
+  const glute = Math.max(0, hips * fat - 0.94) * 0.3;
   const girth = {
     pelvis: hips * fat,
     lumbar: ratio(profile, "waist") * fat,
@@ -102,14 +108,14 @@ export function shapeScales(profile) {
     clavicle: shoulder,
     humerus: shoulder,
   };
-  return { height, leg, torso, shoulder, hips, fat, bust, underbust, girth, length, width };
+  return { height, leg, torso, shoulder, hips, fat, bust, underbust, belly, glute, girth, length, width };
 }
 
-export function profileFromForm(root) {
-  const profile = { units: "cm" };
+export function profileFromForm(root, base = {}) {
+  const profile = { ...base, units: "cm" };
   for (const [key] of SHAPE_FIELDS) {
     const input = root.querySelector(`[data-shape="${key}"]`);
-    profile[key] = input ? Number(input.value) : BASE_PROFILE[key];
+    profile[key] = input ? Number(input.value) : (profile[key] ?? BASE_PROFILE[key]);
   }
   return profile;
 }

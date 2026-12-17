@@ -197,8 +197,9 @@ def modest_surface(verts, faces, joints):
     """Flatten nipple bumps and relax the crotch. The breast volume stays."""
     nbrs = neighbors_from_faces(len(verts), faces)
     pelvis = joints["pelvis"]
-    # One MakeHuman unit is about 10 cm. Breasts sit around spine-2.
-    chest_y = joints["spine-2"][1]
+    # MakeHuman spine-1 is the top of the chest and spine-4 is the low back.
+    # spine-1 is the top of the chest. spine-4 is the low back.
+    chest_y = joints["spine-1"][1]
     nipple = np.zeros(len(verts), dtype=bool)
     for sign in (1.0, -1.0):
         window = (
@@ -214,18 +215,21 @@ def modest_surface(verts, faces, joints):
         ids = np.flatnonzero(window)
         apex = ids[np.argmax(verts[ids, 2])]
         dist = np.linalg.norm(verts - verts[apex], axis=1)
-        cap = dist < 0.28
-        ring = (dist >= 0.28) & (dist < 0.55)
-        # A wider cap than the nipple itself, pulled back into the breast curve.
-        cap = dist < 0.42
-        if np.any(cap):
-            ring = (dist >= 0.42) & (dist < 0.7)
-            if np.any(ring):
-                limit = float(np.percentile(verts[ring, 2], 40))
-                verts[cap, 2] = np.minimum(verts[cap, 2], limit)
+        # Dissolve the nipple into the breast. Only those vertices move,
+        # so the surrounding surface does not get a groove.
+        cap = dist < 0.38
         nipple |= cap
     print(f"nipple cap vertices {int(nipple.sum())}")
-    verts = relax(verts, nbrs, nipple, 8, 0.55)
+    verts = relax(verts, nbrs, nipple, 28, 0.85)
+    breast = (
+        (np.abs(verts[:, 0]) > 0.55)
+        & (np.abs(verts[:, 0]) < 2.4)
+        & (verts[:, 1] > chest_y - 2.4)
+        & (verts[:, 1] < chest_y + 1.3)
+        & (verts[:, 2] > pelvis[2] - 0.4)
+    )
+    print(f"breast smooth vertices {int(breast.sum())} chest_y {chest_y:.2f}")
+    verts = relax(verts, nbrs, breast, 16, 0.55)
 
     hip_y = joints["l-upper-leg"][1]
     crotch = (
@@ -246,28 +250,33 @@ def modest_surface(verts, faces, joints):
 
 
 def faceless_head(verts, nbrs, joints):
-    """Replace the face with the smooth front of a head ellipsoid. No eyes, nose or mouth."""
+    """Replace the face with the smooth front of the skull. No eyes, nose or mouth."""
     head = np.asarray(joints["head"], np.float64)
-    neck_y = joints["neck"][1]
-    above = verts[:, 1] > (neck_y + head[1]) * 0.5
+    neck_y = float(joints["neck"][1])
+    above = verts[:, 1] > neck_y + 0.15
     sample = verts[above]
-    center = sample.mean(axis=0)
-    center[2] = np.percentile(sample[:, 2], 40)
-    rx = max(0.4, float(np.percentile(np.abs(sample[:, 0] - center[0]), 92)))
-    ry = max(0.4, float(np.percentile(np.abs(sample[:, 1] - center[1]), 92)))
-    rz = max(0.35, float(np.percentile(sample[:, 2] - center[2], 55)))
-    face = above & (verts[:, 2] > center[2] - 0.05) & (np.abs(verts[:, 0] - center[0]) < rx)
+    center = np.array([
+        float(np.median(sample[:, 0])),
+        float(np.median(sample[:, 1])),
+        float(np.percentile(sample[:, 2], 35)),
+    ])
+    rx = max(0.55, float(np.percentile(np.abs(sample[:, 0] - center[0]), 90)))
+    ry = max(0.55, float(np.percentile(np.abs(sample[:, 1] - center[1]), 88)))
+    # Cheek and cranium only, so the nose does not set how far the face sticks out.
+    side = above & (np.abs(verts[:, 0] - center[0]) > rx * 0.72)
+    rz = max(0.28, float(np.percentile(verts[side, 2] - center[2], 40)) if np.any(side) else 0.4)
+    face = above & (np.abs(verts[:, 0] - center[0]) < rx * 0.78) & (verts[:, 2] > center[2] - 0.15)
     count = 0
     for index in np.flatnonzero(face):
-        x, y, z = verts[index]
+        x, y, _z = verts[index]
         q = ((x - center[0]) / rx) ** 2 + ((y - center[1]) / ry) ** 2
-        if q >= 1:
+        if q >= 0.92:
             continue
         surface = center[2] + rz * math.sqrt(max(0.0, 1 - q))
         verts[index, 2] = surface
         count += 1
     print(f"face vertices flattened {count}")
-    return relax(verts, nbrs, face, 6, 0.35)
+    return relax(verts, nbrs, face, 10, 0.45)
 
 
 def to_metres(verts, joints):
@@ -336,10 +345,19 @@ def build_joints(groups, verts):
 
 
 def fingertip(joints, side, verts):
-    key = f"{side}-hand-3"
-    if key in joints:
-        return joints[key]
-    return joints[f"{side}-hand"]
+    """The end of the fingers, not the knuckle helper. The knuckle is only a few centimetres out."""
+    wrist = np.asarray(joints[f"{side}-hand"], np.float64)
+    # Further out from the wrist, so the bone follows the fingers and not the forearm.
+    if side == "r":
+        beyond = verts[:, 0] < wrist[0] - 0.02
+    else:
+        beyond = verts[:, 0] > wrist[0] + 0.02
+    near = beyond & (np.abs(verts[:, 1] - wrist[1]) < 0.14) & (np.abs(verts[:, 2] - wrist[2]) < 0.14)
+    if not np.any(near):
+        return joints.get(f"{side}-hand-3", joints[f"{side}-hand"])
+    chosen = verts[near]
+    dist = np.linalg.norm(chosen - wrist, axis=1)
+    return chosen[int(np.argmax(dist))]
 
 
 def crown(verts):
@@ -408,7 +426,7 @@ BONE_RADIUS = {
     "clavicle": 0.035,
     "humerus": 0.04,
     "forearm": 0.032,
-    "hand": 0.03,
+        "hand": 0.055,
     "femur": 0.07,
     "tibia": 0.045,
     "foot": 0.035,
@@ -446,7 +464,15 @@ def skin_weights(vertices, bones):
         index = np.take_along_axis(index, order, axis=1)
         picked = np.take_along_axis(picked, order, axis=1)
         total = picked.sum(axis=1, keepdims=True)
-        total[total < 1e-8] = 1
+        # A finger or ear past every bone segment underflows the gaussian.
+        # Pin it to the nearest bone instead of leaving it with no weight.
+        weak = (total[:, 0] < 1e-4)
+        if np.any(weak):
+            nearest = np.argmin(dist, axis=1)
+            picked[weak] = 0
+            picked[weak, 0] = 1
+            index[weak, 0] = nearest[weak]
+            total[weak, 0] = 1
         best_i[start:start + len(pts)] = index.astype(np.uint16)
         best_w[start:start + len(pts)] = picked / total
     return best_i, best_w
@@ -660,6 +686,17 @@ def main():
         return p * scale
 
     verts = place_many(shaped[body_ids])
+    # Round the steep side of each breast so it does not read as a vertical slit.
+    cliff = (
+        (np.abs(verts[:, 0]) > 0.09)
+        & (np.abs(verts[:, 0]) < 0.155)
+        & (verts[:, 1] > 1.08)
+        & (verts[:, 1] < 1.32)
+        & (verts[:, 2] > 0.04)
+        & (verts[:, 2] < 0.135)
+    )
+    print(f"breast cliff vertices {int(cliff.sum())}")
+    verts = relax(verts, neighbors_from_faces(len(verts), faces), cliff, 14, 0.75)
     joints = {name: place_one(point) for name, point in raw_joints.items()}
     tris = triangulate(faces)
     normals = vertex_normals(verts, tris)

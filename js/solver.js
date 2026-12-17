@@ -102,6 +102,28 @@ export function standingPelvisY() {
   return prepareRig().standPelvisY;
 }
 
+/**
+ * Resting trunk. With no profile this is the original forward lean
+ * (pelvis 6°, lumbar flexion 4°). Her profile replaces that with an
+ * anterior pelvic tilt and a lumbar arch; a tight hip flexor still pulls
+ * the tilt further forward from whatever this returns.
+ */
+function restTrunk() {
+  const posture = prepareRig().profile && prepareRig().profile.posture;
+  const pelvisTilt = Number(posture && posture.pelvisTilt);
+  const lumbarFlex = Number(posture && posture.lumbarFlex);
+  const shoulderFlex = Number(posture && posture.shoulderFlex);
+  const tilt = Number.isFinite(pelvisTilt) ? pelvisTilt : 6;
+  const lumbar = Number.isFinite(lumbarFlex) ? lumbarFlex : 4;
+  const shoulder = Number.isFinite(shoulderFlex) ? shoulderFlex : 0;
+  return {
+    pelvisTilt: tilt,
+    lumbarFlex: lumbar,
+    shoulderFlex: shoulder,
+    cervicalFlex: 2 + Math.max(0, 4 - lumbar) * 0.35,
+  };
+}
+
 /** Target degrees for one moment of the walk, before muscles pull. */
 export function gaitTarget(t) {
   const w = walkPose(t);
@@ -110,6 +132,7 @@ export function gaitTarget(t) {
   const ankleR = w["ankle.right.dorsiflexion"];
   const ankleL = w["ankle.left.dorsiflexion"];
   const pose = standingPose();
+  const trunk = restTrunk();
   Object.assign(pose, {
     "hipFlex.R": hipR,
     "hipFlex.L": hipL,
@@ -121,13 +144,13 @@ export function gaitTarget(t) {
     "toe.L": Math.min(0, ankleL) * 0.4,
     pelvisRotation: w["pelvis.midline.rotation"],
     pelvisObliquity: w["pelvis.midline.obliquity"],
-    pelvisTilt: 6,
-    lumbarFlex: 4,
+    pelvisTilt: trunk.pelvisTilt,
+    lumbarFlex: trunk.lumbarFlex,
     lumbarLat: -w["pelvis.midline.obliquity"] * 0.35,
     lumbarRot: -w["pelvis.midline.rotation"] * 0.7,
-    cervicalFlex: 2,
-    "shoulderFlex.R": -hipR * 0.72,
-    "shoulderFlex.L": -hipL * 0.72,
+    cervicalFlex: trunk.cervicalFlex,
+    "shoulderFlex.R": -hipR * 0.72 + trunk.shoulderFlex,
+    "shoulderFlex.L": -hipL * 0.72 + trunk.shoulderFlex,
     "elbow.R": 18,
     "elbow.L": 18,
     pelvisY: standingPelvisY(),
@@ -199,7 +222,7 @@ function stancePhase(t, side) {
 function hipPull(side, angle, tightness) {
   const pose = standingPose();
   pose[`hipFlex.${side}`] = angle;
-  pose.pelvisTilt = 6;
+  pose.pelvisTilt = restTrunk().pelvisTilt;
   const muscles = evaluateMuscles(pose, tightness);
   let pull = 0;
   const dof = `hipFlex.${side}`;
@@ -319,8 +342,12 @@ function footLock(pose, side, offsets) {
 /** Quiet standing pose with the same pulls, used when the walk is off. */
 export function solveRest(tightness = {}) {
   const target = standingPose();
-  target.pelvisTilt = 6;
-  target.lumbarFlex = 4;
+  const trunk = restTrunk();
+  target.pelvisTilt = trunk.pelvisTilt;
+  target.lumbarFlex = trunk.lumbarFlex;
+  target.cervicalFlex = trunk.cervicalFlex;
+  target["shoulderFlex.R"] = trunk.shoulderFlex;
+  target["shoulderFlex.L"] = trunk.shoulderFlex;
   target["elbow.R"] = 12;
   target["elbow.L"] = 12;
   const { pose, blame } = balance(target, tightness);

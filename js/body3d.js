@@ -250,6 +250,19 @@ export function applyBodyShape(profile) {
       local[0] *= girth;
       local[2] *= girth;
       local[1] *= along;
+      // Front of the belly and back of the hips, so a soft middle reads as
+      // a belly that sits forward and glutes that sit back, not a wider tube.
+      const alongU = Math.max(0, Math.min(1, local[1] / (from.length || 1)));
+      if ((name === "lumbar" || name === "thoracic") && local[2] > 0) {
+        const front = Math.min(1, local[2] / 0.07);
+        const low = name === "lumbar" ? 1 - Math.abs(alongU - 0.42) * 0.7 : (1 - alongU) * 0.5;
+        local[2] += (scales.belly || 0) * front * Math.max(0, low);
+      }
+      if ((name === "pelvis" || name === "femur_r" || name === "femur_l") && local[2] < 0) {
+        const back = Math.min(1, -local[2] / 0.06);
+        const proximal = name === "pelvis" ? 1 : Math.max(0, 1 - alongU / 0.4);
+        local[2] -= (scales.glute || 0) * back * proximal;
+      }
       const placed = quatRot(to.quat, local);
       moved[0] += (to.pos[0] + placed[0]) * influence;
       moved[1] += (to.pos[1] + placed[1]) * influence;

@@ -78,9 +78,9 @@ Tapping raycasts a CPU-skinned copy of the current pose, so a hit during a strid
 
 ## Body shape
 
-`data/body-profile.json` is the measurement file, in centimetres. The hidden Body shape panel (open it from Credits, or add `?shape=1`) edits those numbers and can export the JSON. At the default values every scale is 1, so the skeleton and the forward-lean angles are exactly the generated rig.
+`data/body-profile.json` is the measurement file, in centimetres. The hidden Body shape panel (open it from Credits, or add `?shape=1`) edits the slider values and can export the JSON. `BASE_PROFILE` in `js/body-shape.js` is the unscaled mesh, so the file's numbers reshape it. `biacromialCm` is the straight shoulder width the skeleton uses. `shoulderAcrossBackCm` is the curved tape and is not applied a second time. `posture` is the resting anterior pelvic tilt and lumbar arch. With no profile loaded, the rest pose stays pelvis tilt 6° and lumbar flexion 4°.
 
-`js/body-shape.js` turns the numbers into per-bone length, width and girth multipliers. `applyBodyProfile()` in `js/fk.js` writes those onto the bind skeleton. Muscle attachments are the same fractions along each bone; their outward offset is multiplied by that bone's girth, so the moment arm grows and shrinks with the limb. Changing a measurement does not change the walk angles.
+`js/body-shape.js` turns the numbers into per-bone length, width and girth multipliers. `applyBodyProfile()` in `js/fk.js` writes those onto the bind skeleton. Muscle attachments are the same fractions along each bone; their outward offset is multiplied by that bone's girth, so the moment arm grows and shrinks with the limb. Changing a measurement does not change the walk curves. A tight hip flexor still pulls the pelvis further forward from the resting tilt.
 
 ## What is deliberately simple
 

@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=17";
-import { solveFrame, solveRest } from "./solver.js?v=17";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=17";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=18";
+import { solveFrame, solveRest } from "./solver.js?v=18";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=18";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -72,7 +72,10 @@ function loadShape() {
   let profile = { ...BASE_PROFILE };
   try {
     const saved = JSON.parse(localStorage.getItem("body-map-shape") || "null");
-    if (saved) profile = { ...profile, ...saved };
+    if (saved) {
+      if (saved.biacromialCm == null && saved.shoulderWidth != null) saved.biacromialCm = saved.shoulderWidth;
+      profile = { ...profile, ...saved };
+    }
   } catch {
     /* private mode */
   }
@@ -108,7 +111,7 @@ function buildShape(fields, profile) {
     read.textContent = input.value;
     input.addEventListener("input", () => {
       read.textContent = input.value;
-      const next = profileFromForm(document.getElementById("body-shape"));
+      const next = profileFromForm(document.getElementById("body-shape"), profile);
       try {
         localStorage.setItem("body-map-shape", JSON.stringify(next));
       } catch {
