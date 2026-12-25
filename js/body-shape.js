@@ -70,8 +70,8 @@ export function shapeScales(profile) {
   const waistRatio = ratio(profile, "waist") * fat;
   // The soft belly sits forward of the ribs. A smaller waist pulls it back.
   const belly = Math.max(0, waistRatio - 0.96) * 0.22;
-  // Glutes and the top of the thigh project back subtly past the hip tape.
-  const glute = Math.max(0, hips * fat - 0.94) * 0.11;
+  // Pelvis girth already carries hip circumference; keep glute offset at 0 so side profile stays natural.
+  const glute = 0;
   const girth = {
     pelvis: hips * fat,
     lumbar: ratio(profile, "waist") * fat,
@@ -93,7 +93,7 @@ export function shapeScales(profile) {
     thoracic: torso,
     cervical: torso,
     skull: height,
-    clavicle: shoulder,
+    clavicle: 1 + (shoulder - 1) * 0.65,
     humerus: height,
     forearm: height,
     hand: height,
@@ -104,9 +104,10 @@ export function shapeScales(profile) {
   };
   // Shoulder width moves the shoulder joints out. Hip circumference is a
   // girth, so it does not also push the hip joints apart.
+  const shoulderBlend = 1 + (shoulder - 1) * 0.65;
   const width = {
-    clavicle: shoulder,
-    humerus: shoulder,
+    clavicle: shoulderBlend,
+    humerus: shoulderBlend,
   };
   return { height, leg, torso, shoulder, hips, fat, bust, underbust, belly, glute, girth, length, width };
 }

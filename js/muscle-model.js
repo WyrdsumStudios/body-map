@@ -66,6 +66,20 @@ export function tensionOf(spec, length, rest, tightness) {
   return passive + tonic;
 }
 
+/**
+ * Protective guarding force for a muscle marked Sore / Aching.
+ * Zero resting pull at standing length; ramps up smoothly as soon as movement
+ * stretches the aching muscle past comfortable standing length so neighboring
+ * joints compensate instead of forcing the sore muscle through full stretch.
+ */
+export function guardingForce(spec, length, rest, soreLevel) {
+  if (soreLevel <= 0) return 0;
+  const guardSlack = rest * 1.002;
+  const stretch = (length - guardSlack) / rest;
+  if (stretch <= 0) return 0;
+  return spec.stiffness * 24 * rest * stretch * (stretch + 0.065) * soreLevel;
+}
+
 const UNSIDED = new Set([
   "hipFlex",
   "hipAbd",
@@ -97,7 +111,7 @@ function sidedId(key, side) {
  * Every sided muscle at this pose: length, tension, and the dofs it crosses.
  * `tightness` maps muscle ids (`r-iliopsoas`) to 0..1.
  */
-export function evaluateMuscles(pose, tightness) {
+export function evaluateMuscles(pose, tightness, marks = {}) {
   const world = poseWorldPublic(pose);
   const rests = ensureRest();
   const muscles = [];
@@ -105,8 +119,17 @@ export function evaluateMuscles(pose, tightness) {
     for (const side of SIDES) {
       const id = sidedId(spec.key, side);
       const amount = Math.max(0, Math.min(1, Number(tightness?.[id]) || 0));
+      const mark = marks?.[id];
+      const sore = mark && mark.kind === "sore" ? Math.max(0.4, Math.min(1, (mark.intensity || 3) / 3)) : 0;
       const rest = rests.get(`${side}:${spec.key}`);
       const length = pathLength(world, spec, side);
+      const stiffForce = tensionOf(spec, length, rest, amount);
+      const guardForce = guardingForce(spec, length, rest, sore);
+      const force = stiffForce + guardForce;
+      const stretchRatio = Math.max(0, (length - rest) / (rest || 1));
+      const stretchLoad = Math.min(1, stretchRatio / 0.085);
+      const guardLoad = Math.min(1, guardForce / 36);
+      const mode = guardForce > stiffForce ? "sore" : (stiffForce > 0 ? "stiff" : (sore > 0 ? "sore" : "none"));
       muscles.push({
         id,
         key: spec.key,
@@ -115,7 +138,13 @@ export function evaluateMuscles(pose, tightness) {
         rest,
         length,
         tightness: amount,
-        force: tensionOf(spec, length, rest, amount),
+        sore,
+        stiffForce,
+        guardForce,
+        force,
+        mode,
+        guardLoad,
+        stretchLoad,
         dofs: (spec.dofs || []).map((dof) => resolveDof(dof, side)).filter((dof) => prepareRig().applications.some((app) => app.key === dof)),
       });
     }
@@ -147,15 +176,22 @@ export function musclePolyline(world, spec, side, samples) {
  * Bind-pose region id for each vertex. Returns an array of muscle ids,
  * one per vertex, covering every key in js/muscles.js on both sides.
  */
-export function assignRegions(vertices) {
+export function assignRegions(vertices, normals = null) {
   const world = poseWorldPublic(standingPose());
   const claims = [];
   for (const spec of musclePathList()) {
     if (!MUSCLES[spec.key]) continue;
+    const pts = spec.region || spec.points;
+    let avgFwd = 0;
+    for (const pt of pts) avgFwd += pt.forward || 0;
+    avgFwd /= Math.max(1, pts.length);
+    const faceBias = avgFwd > 0.012 ? 1 : (avgFwd < -0.012 ? -1 : 0);
     for (const side of SIDES) {
-      const line = musclePolyline(world, spec, side, spec.region || spec.points);
+      const line = musclePolyline(world, spec, side, pts);
       claims.push({
         id: sidedId(spec.key, side),
+        side,
+        faceBias,
         line,
         radius: spec.regionRadius || 0.05,
         priority: spec.priority || 1,
@@ -180,7 +216,11 @@ export function assignRegions(vertices) {
     let bestAlong = 0;
     let bestDist = Infinity;
     let bestRadius = 0.05;
+    const n = normals ? normals[i] : null;
     for (const claim of claims) {
+      // Midline side-lock: right-side muscles (-X) never bleed onto left side (+X) and vice versa
+      if (claim.side === "R" && v[0] > 0.004) continue;
+      if (claim.side === "L" && v[0] < -0.004) continue;
       let dist = Infinity;
       let along = 0;
       const line = claim.line;
@@ -194,16 +234,24 @@ export function assignRegions(vertices) {
         walked += hit.length;
       }
       if (line.length === 1) dist = Math.hypot(v[0] - line[0][0], v[1] - line[0][1], v[2] - line[0][2]);
-      if (dist < nearestDist) {
+      // Front/back anatomical separation: prevent anterior straps bleeding onto posterior skin and vice versa
+      let penalty = 0;
+      if (n && claim.faceBias !== 0) {
+        const align = claim.faceBias * n[2];
+        if (align < -0.22) penalty = 0.036;
+        else if (align < 0) penalty = -align * 0.04;
+      }
+      const effDist = dist + penalty;
+      if (effDist < nearestDist) {
         secondNearestDist = nearestDist;
-        nearestDist = dist;
+        nearestDist = effDist;
         nearest = claim;
         nearestAlong = along;
-      } else if (dist < secondNearestDist) {
-        secondNearestDist = dist;
+      } else if (effDist < secondNearestDist) {
+        secondNearestDist = effDist;
       }
-      if (dist <= claim.radius) {
-        const score = dist - claim.priority * 0.008;
+      if (dist <= claim.radius * 1.05 && penalty < 0.03) {
+        const score = effDist - claim.priority * 0.0055;
         if (score < bestScore) {
           secondScore = bestScore;
           bestScore = score;
@@ -224,7 +272,7 @@ export function assignRegions(vertices) {
     const margin = best && Number.isFinite(secondScore)
       ? Math.max(0, secondScore - bestScore)
       : Math.max(0, secondNearestDist - nearestDist);
-    edge[i] = Math.max(0, 1 - margin / 0.014);
+    edge[i] = Math.max(0, 1 - margin / 0.011);
     // Coverage 1 inside muscle territory, fading smoothly to 0 on face/hands/feet
     const dUse = best ? bestDist : nearestDist;
     const rUse = best ? bestRadius : (nearest?.radius || 0.05);
