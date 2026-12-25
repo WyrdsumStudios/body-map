@@ -179,6 +179,16 @@ h1 {
   color: var(--ink-soft);
 }
 
+.mark-row button[data-mark="stiff"][aria-pressed="true"] {
+  background: #f6dde0;
+  border-color: #c84a5b;
+  color: #7a2330;
+}
+.mark-row button[data-mark="sore"][aria-pressed="true"] {
+  background: #fbe8d5;
+  border-color: #e08238;
+  color: #7c3f10;
+}
 .mark-row button[aria-pressed="true"] {
   background: #f3ddd8;
   color: var(--ink);
@@ -616,4 +626,40 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   .muscle { transition: none; }
   .figure-svg.is-playing .muscle.plate-hit.is-working { animation: none; }
+}
+
+.inline-detail {
+  margin: 4px 0 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 250, 245, 0.96);
+  border: 1px solid rgba(120, 96, 84, 0.16);
+  box-shadow: 0 4px 12px rgba(80, 58, 48, 0.05);
+}
+.inline-detail h2 {
+  font-size: 16px;
+  margin: 2px 0 4px;
+}
+.inline-detail .action,
+.inline-detail .move {
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+.inline-detail .mark-row {
+  margin: 8px 0;
+}
+.chip.is-stiff::before,
+.chip.is-sore::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  margin-right: 7px;
+  flex-shrink: 0;
+}
+.chip.is-stiff::before {
+  background: #c84a5b;
+}
+.chip.is-sore::before {
+  background: #e08238;
 }

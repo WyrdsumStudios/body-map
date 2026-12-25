@@ -217,13 +217,32 @@ def modest_surface(verts, faces, joints):
         ids = np.flatnonzero(window)
         apex = ids[np.argmax(verts[ids, 2])]
         dist = np.linalg.norm(verts - verts[apex], axis=1)
-        # Dissolve the nipple into the breast. Only those vertices move,
-        # so the surrounding surface does not get a groove.
-        cap = dist < 0.38
+        # Dissolve the nipple completely into a smooth, modest mannequin contour.
+        cap = dist < 0.65
         nipple |= cap
     print(f"nipple cap vertices {int(nipple.sum())}")
-    # Smooth nipple cap via topology-only relaxation (no spatial box artifacts)
-    verts = relax(verts, nbrs, nipple, 18, 0.55)
+    # Smooth the entire front chest into a clean, modest, shareable mannequin contour
+    # (no nipple protrusion or harsh under-breast shadow crease).
+    chest_modest = (
+        (np.abs(verts[:, 0]) > 0.015)
+        & (np.abs(verts[:, 0]) < 1.95)
+        & (verts[:, 1] > chest_y - 1.25)
+        & (verts[:, 1] < chest_y + 0.65)
+        & (verts[:, 2] > pelvis[2] + 0.15)
+    )
+    print(f"modest chest vertices {int(chest_modest.sum())}")
+    # Pull nipple cap vertices strictly onto the surrounding smooth breast plane, then relax the full chest
+    for _ in range(18):
+        border_z = {}
+        for index in np.flatnonzero(nipple):
+            ring = [other for other in nbrs[index] if not nipple[other]]
+            if ring:
+                border_z[index] = float(verts[ring, 2].mean())
+        for index, bz in border_z.items():
+            if verts[index, 2] > bz:
+                verts[index, 2] = bz
+        verts = relax(verts, nbrs, nipple, 4, 0.8)
+    verts = relax(verts, nbrs, chest_modest, 70, 0.72)
 
     hip_y = joints["l-upper-leg"][1]
     crotch = (
@@ -449,10 +468,17 @@ def repose_arms(verts, faces, joints, bones, weight_index, weight_value):
                 if key in joints:
                     joints[key] = shoulder + rot_full @ (joints[key] - shoulder)
 
-            # Light topology smoothing strictly along the shoulder/deltoid transition
-            seam = (w > 0.03) & (w < 0.97)
-            verts = relax(verts, nbrs, seam, 6, 0.38)
-            print(f"arm {side} shoulder reposed {math.degrees(angle):.1f} deg, {len(active)} verts, seam {int(seam.sum())}")
+            # Smooth the shoulder/deltoid transition AND gently relax the underarm/axilla fold
+            # so the armpit never caves inward or casts a harsh dark pinch.
+            seam = (w > 0.02) & (w < 0.98)
+            axilla = (
+                (verts[:, 1] > shoulder[1] - 0.16)
+                & (verts[:, 1] < shoulder[1] - 0.005)
+                & (lat_dist > -0.07)
+                & (lat_dist < 0.06)
+            )
+            verts = relax(verts, nbrs, seam | axilla, 14, 0.48)
+            print(f"arm {side} shoulder reposed {math.degrees(angle):.1f} deg, {len(active)} verts, seam+axilla {int((seam | axilla).sum())}")
 
         # Step 2: Gently unbend the ~39-deg MakeHuman elbow down to a relaxed ~12-deg hang
         shoulder = joints[f"{side}-shoulder"]

@@ -194,12 +194,12 @@ function copyPose(pose) {
  * One damped solve toward `target`. Returns the pose and the muscle that
  * contributed the most pull on each degree of freedom.
  */
-function balance(target, tightness) {
+function balance(target, tightness, marks = {}) {
   const keys = dofKeys();
   const pose = copyPose(target);
   const blame = {};
   for (let iter = 0; iter < 5; iter += 1) {
-    const muscles = evaluateMuscles(pose, tightness);
+    const muscles = evaluateMuscles(pose, tightness, marks);
     const grad = {};
     for (const key of keys) {
       grad[key] = weightFor(key) * ((pose[key] || 0) - (target[key] || 0));
@@ -214,7 +214,7 @@ function balance(target, tightness) {
         grad[dof] += pull;
         const size = Math.abs(pull);
         if (!blame[dof] || size > blame[dof].size) {
-          blame[dof] = { id: muscle.id, size, pull };
+          blame[dof] = { id: muscle.id, size, pull, mode: muscle.mode };
         }
       }
     }
@@ -364,7 +364,7 @@ function footLock(pose, side, offsets) {
  * plant so a live walk does not jitter. The automated check omits it.
  */
 /** Quiet standing pose with the same pulls, used when the walk is off. */
-export function solveRest(tightness = {}) {
+export function solveRest(tightness = {}, marks = {}) {
   const target = standingPose();
   const trunk = restTrunk();
   target.pelvisTilt = trunk.pelvisTilt;
@@ -376,31 +376,34 @@ export function solveRest(tightness = {}) {
   target["shoulderAbd.L"] = trunk.shoulderAbd;
   target["elbow.R"] = 12;
   target["elbow.L"] = 12;
-  const { pose, blame } = balance(target, tightness);
+  const { pose, blame } = balance(target, tightness, marks);
   const preferred = { ...pose };
   pose.pelvisY = standingPelvisY();
-  for (const side of ["R", "L"]) {
-    let lock = footLock(pose, side, 0.01);
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      plantStance(pose, preferred, side, lock);
-      const sole = soleOf(pose, side);
-      if (sole[1] <= prepareRig().floor + 0.008) break;
-      const hip = poseWorldPublic(pose)[side === "R" ? "femur_r" : "femur_l"].pos;
-      lock = { x: hip[0], z: hip[2] };
-    }
-  }
+  // Keep standing feet naturally flat and level on the floor
+  const soleR = soleOf(pose, "R");
+  const soleL = soleOf(pose, "L");
+  const lowest = Math.min(soleR[1], soleL[1]);
+  pose.pelvisY += prepareRig().floor - lowest;
   const world = poseWorldPublic(pose);
-  const muscles = evaluateMuscles(pose, tightness);
+  const muscles = evaluateMuscles(pose, tightness, marks);
   const tensions = {};
+  const guarding = {};
+  const activity = {};
   let peak = 1;
   for (const muscle of muscles) peak = Math.max(peak, muscle.force);
-  for (const muscle of muscles) tensions[muscle.id] = muscle.force / peak;
+  for (const muscle of muscles) {
+    tensions[muscle.id] = muscle.force / peak;
+    guarding[muscle.id] = muscle.guardLoad;
+    activity[muscle.id] = Math.max(muscle.stretchLoad * 0.65, muscle.guardLoad, Math.min(1, muscle.stiffForce / 42));
+  }
   return {
     t: 0,
     pose,
     target,
     blame,
     tensions,
+    guarding,
+    activity,
     muscles,
     pelvisY: pose.pelvisY,
     standPelvisY: standingPelvisY(),
@@ -408,16 +411,16 @@ export function solveRest(tightness = {}) {
     hips: { R: pose["hipFlex.R"], L: pose["hipFlex.L"] },
     ankles: { R: pose["ankle.R"], L: pose["ankle.L"] },
     soles: { R: solePoint(world, "R"), L: solePoint(world, "L") },
-    notes: describe(pose, target, blame, tightness),
+    notes: describe(pose, target, blame, tightness, marks),
   };
 }
 
-export function solveFrame(t, tightness = {}, prev = null) {
+export function solveFrame(t, tightness = {}, prev = null, marks = {}) {
   const target = gaitTarget(t);
-  const { pose: balanced, blame } = balance(target, tightness);
+  const { pose: balanced, blame } = balance(target, tightness, marks);
   const pose = balanced;
   const preferred = copyPose(pose);
-  const scales = stepOffsets(tightness);
+  const scales = stepOffsets(tightness, marks);
   const stand = standingPelvisY();
   pose.pelvisY = stand;
 
@@ -457,11 +460,17 @@ export function solveFrame(t, tightness = {}, prev = null) {
   }
 
   const world = poseWorldPublic(pose);
-  const muscles = evaluateMuscles(pose, tightness);
+  const muscles = evaluateMuscles(pose, tightness, marks);
   const tensions = {};
+  const guarding = {};
+  const activity = {};
   let peak = 1;
   for (const muscle of muscles) peak = Math.max(peak, muscle.force);
-  for (const muscle of muscles) tensions[muscle.id] = muscle.force / peak;
+  for (const muscle of muscles) {
+    tensions[muscle.id] = muscle.force / peak;
+    guarding[muscle.id] = muscle.guardLoad;
+    activity[muscle.id] = Math.max(muscle.stretchLoad, muscle.guardLoad, Math.min(1, muscle.stiffForce / 42));
+  }
 
   return {
     t: wrap(t),
@@ -469,6 +478,8 @@ export function solveFrame(t, tightness = {}, prev = null) {
     target,
     blame,
     tensions,
+    guarding,
+    activity,
     muscles,
     pelvisY: pose.pelvisY,
     standPelvisY: stand,
@@ -476,18 +487,20 @@ export function solveFrame(t, tightness = {}, prev = null) {
     hips: { R: pose["hipFlex.R"], L: pose["hipFlex.L"] },
     ankles: { R: pose["ankle.R"], L: pose["ankle.L"] },
     soles: { R: solePoint(world, "R"), L: solePoint(world, "L") },
-    notes: describe(pose, target, blame, tightness),
+    notes: describe(pose, target, blame, tightness, marks),
   };
 }
 
-function describe(pose, target, blame, tightness) {
+function describe(pose, target, blame, tightness, marks = {}) {
   const lines = [];
   const used = new Set();
-  const add = (dof, text) => {
+  const add = (dof, stiffText, soreText) => {
     const who = blame[dof];
-    if (!who || !(tightness[who.id] > 0.15)) return;
+    if (!who) return;
+    const isSore = who.mode === "sore" || (marks?.[who.id]?.kind === "sore" && !(tightness[who.id] > 0.15));
+    if (!isSore && !(tightness[who.id] > 0.15)) return;
     const name = muscleById(who.id)?.name || who.id;
-    const line = text(name);
+    const line = isSore && soreText ? soreText(name) : stiffText(name);
     if (used.has(line)) return;
     used.add(line);
     lines.push(line);
@@ -498,71 +511,143 @@ function describe(pose, target, blame, tightness) {
     const knee = `knee.${side}`;
     const ankle = `ankle.${side}`;
     const elev = `shoulderElev.${side}`;
-    if (target[hip] < -5 && pose[hip] - target[hip] > 4.5) {
-      add(hip, (name) => `${word} hip: shorter back swing. ${name} is pulling the thigh forward.`);
+    if (target[hip] < -5 && pose[hip] - target[hip] > 3.5) {
+      add(
+        hip,
+        (name) => `${word} hip: shorter back swing. ${name} is pulling the thigh forward.`,
+        (name) => `${word} hip: guarding back swing. Sore ${name} is protecting against stretch.`,
+      );
     }
-    if (target[hip] > 12 && target[hip] - pose[hip] > 4.5) {
-      add(hip, (name) => `${word} step: shorter forward reach. ${name} is holding the hip back.`);
+    if (target[hip] > 12 && target[hip] - pose[hip] > 3.5) {
+      add(
+        hip,
+        (name) => `${word} step: shorter forward reach. ${name} is holding the hip back.`,
+        (name) => `${word} step: shorter reach to guard. Sore ${name} is limiting stretch.`,
+      );
     }
-    if (pose[knee] - target[knee] > 4.5 && target[knee] < 22) {
-      add(knee, (name) => `${word} knee: does not straighten fully. ${name} is pulling it bent.`);
+    if (pose[knee] - target[knee] > 3.8 && target[knee] < 22) {
+      add(
+        knee,
+        (name) => `${word} knee: does not straighten fully. ${name} is pulling it bent.`,
+        (name) => `${word} knee: stays slightly soft to guard. Sore ${name} is easing stretch.`,
+      );
     }
-    if (target[ankle] - pose[ankle] > 4 && target[ankle] > 0) {
-      add(ankle, (name) => `${word} ankle: the foot lifts less. ${name} is pulling it down.`);
+    if (target[ankle] - pose[ankle] > 3.5 && target[ankle] > 0) {
+      add(
+        ankle,
+        (name) => `${word} ankle: the foot lifts less. ${name} is pulling it down.`,
+        (name) => `${word} ankle: guarding dorsiflexion. Sore ${name} is easing the stretch.`,
+      );
     }
-    if (pose[elev] - target[elev] > 3.5) {
-      add(elev, (name) => `${word} shoulder: sits higher. ${name} is pulling it up.`);
+    if (pose[elev] - target[elev] > 3.2) {
+      add(
+        elev,
+        (name) => `${word} shoulder: sits higher. ${name} is pulling it up.`,
+        (name) => `${word} shoulder: hiked slightly to guard. Sore ${name} is protecting the neck and shoulder.`,
+      );
     }
     const shFlex = `shoulderFlex.${side}`;
     const shAbd = `shoulderAbd.${side}`;
     const shRot = `shoulderRot.${side}`;
     const elb = `elbow.${side}`;
     const wr = `wrist.${side}`;
-    if (Math.abs((pose[shFlex] || 0) - (target[shFlex] || 0)) > 3.5) {
+    if (Math.abs((pose[shFlex] || 0) - (target[shFlex] || 0)) > 3.2) {
       const dir = pose[shFlex] > target[shFlex] ? "forward" : "back";
-      add(shFlex, (name) => `${word} arm: pulled ${dir}. ${name} is shortening across the shoulder.`);
+      add(
+        shFlex,
+        (name) => `${word} arm: pulled ${dir}. ${name} is shortening across the shoulder.`,
+        (name) => `${word} arm: guarding swing. Sore ${name} is limiting shoulder stretch.`,
+      );
     }
-    if (Math.abs((pose[shAbd] || 0) - (target[shAbd] || 0)) > 3.5) {
+    if (Math.abs((pose[shAbd] || 0) - (target[shAbd] || 0)) > 3.2) {
       const dir = pose[shAbd] > target[shAbd] ? "outward" : "in toward the side";
-      add(shAbd, (name) => `${word} arm: pulled ${dir}. ${name} is holding the shoulder.`);
+      add(
+        shAbd,
+        (name) => `${word} arm: pulled ${dir}. ${name} is holding the shoulder.`,
+        (name) => `${word} arm: held ${dir} to guard. Sore ${name} is avoiding stretch.`,
+      );
     }
-    if (Math.abs((pose[shRot] || 0) - (target[shRot] || 0)) > 3.5) {
+    if (Math.abs((pose[shRot] || 0) - (target[shRot] || 0)) > 3.2) {
       const dir = pose[shRot] > target[shRot] ? "outward" : "inward";
-      add(shRot, (name) => `${word} shoulder: rotates ${dir}. ${name} is twisting the upper arm.`);
+      add(
+        shRot,
+        (name) => `${word} shoulder: rotates ${dir}. ${name} is twisting the upper arm.`,
+        (name) => `${word} shoulder: guards ${dir}. Sore ${name} is protecting the joint.`,
+      );
     }
-    if ((pose[elb] || 0) - (target[elb] || 0) > 3.5) {
-      add(elb, (name) => `${word} elbow: stays bent. ${name} is pulling the forearm up.`);
+    if ((pose[elb] || 0) - (target[elb] || 0) > 3.2) {
+      add(
+        elb,
+        (name) => `${word} elbow: stays bent. ${name} is pulling the forearm up.`,
+        (name) => `${word} elbow: held softly bent to guard. Sore ${name} is easing stretch.`,
+      );
     }
-    if ((target[elb] || 0) - (pose[elb] || 0) > 3.5) {
-      add(elb, (name) => `${word} elbow: held straighter. ${name} is pulling the back of the arm.`);
+    if ((target[elb] || 0) - (pose[elb] || 0) > 3.2) {
+      add(
+        elb,
+        (name) => `${word} elbow: held straighter. ${name} is pulling the back of the arm.`,
+        (name) => `${word} elbow: guarding bend. Sore ${name} is limiting stretch.`,
+      );
     }
-    if (Math.abs((pose[wr] || 0) - (target[wr] || 0)) > 3.5) {
+    if (Math.abs((pose[wr] || 0) - (target[wr] || 0)) > 3.2) {
       const dir = pose[wr] > target[wr] ? "flexed" : "extended";
-      add(wr, (name) => `${word} wrist: pulled ${dir}. ${name} is tightening across the forearm.`);
+      add(
+        wr,
+        (name) => `${word} wrist: pulled ${dir}. ${name} is tightening across the forearm.`,
+        (name) => `${word} wrist: guarding motion. Sore ${name} is limiting stretch.`,
+      );
     }
   }
   if (Math.abs((pose.headNod || 0) - (target.headNod || 0)) > 2.5 || Math.abs((pose.cervicalFlex || 0) - (target.cervicalFlex || 0)) > 3.0) {
     const key = Math.abs((pose.headNod || 0) - (target.headNod || 0)) > 2.5 ? "headNod" : "cervicalFlex";
     const dir = (pose[key] || 0) < (target[key] || 0) ? "back" : "forward";
-    add(key, (name) => `Neck: tilts ${dir}. ${name} is pulling at the base of the skull.`);
+    add(
+      key,
+      (name) => `Neck: tilts ${dir}. ${name} is pulling at the base of the skull.`,
+      (name) => `Neck: guarding ${dir}. Sore ${name} is easing stretch.`,
+    );
   }
-  if (pose.pelvisTilt - target.pelvisTilt > 3.5) {
-    add("pelvisTilt", (name) => `Pelvis: tips forward. ${name} is pulling the front of the spine.`);
+  if (pose.pelvisTilt - target.pelvisTilt > 3.0) {
+    add(
+      "pelvisTilt",
+      (name) => `Pelvis: tips forward. ${name} is pulling the front of the spine.`,
+      (name) => `Pelvis: tips forward to compensate. Sore ${name} is guarding against stretch.`,
+    );
   }
-  if (target.pelvisTilt - pose.pelvisTilt > 3.5) {
-    add("pelvisTilt", (name) => `Pelvis: tips back. ${name} is pulling the back of the pelvis down.`);
+  if (target.pelvisTilt - pose.pelvisTilt > 3.0) {
+    add(
+      "pelvisTilt",
+      (name) => `Pelvis: tips back. ${name} is pulling the back of the pelvis down.`,
+      (name) => `Pelvis: tips back to compensate. Sore ${name} is easing stretch.`,
+    );
   }
-  if (pose.pelvisObliquity - target.pelvisObliquity > 2.2) {
-    add("pelvisObliquity", (name) => `Pelvis: the right hip hikes. ${name} is pulling that side up.`);
+  if (pose.pelvisObliquity - target.pelvisObliquity > 2.0) {
+    add(
+      "pelvisObliquity",
+      (name) => `Pelvis: the right hip hikes. ${name} is pulling that side up.`,
+      (name) => `Pelvis: right hip compensates upward. Sore ${name} is guarding the side.`,
+    );
   }
-  if (target.pelvisObliquity - pose.pelvisObliquity > 2.2) {
-    add("pelvisObliquity", (name) => `Pelvis: the left hip hikes. ${name} is pulling that side up.`);
+  if (target.pelvisObliquity - pose.pelvisObliquity > 2.0) {
+    add(
+      "pelvisObliquity",
+      (name) => `Pelvis: the left hip hikes. ${name} is pulling that side up.`,
+      (name) => `Pelvis: left hip compensates upward. Sore ${name} is guarding the side.`,
+    );
   }
-  if (target.lumbarFlex - pose.lumbarFlex > 3.5) {
-    add("lumbarFlex", (name) => `Trunk: leans back. ${name} is holding the spine upright.`);
+  if (target.lumbarFlex - pose.lumbarFlex > 3.0) {
+    add(
+      "lumbarFlex",
+      (name) => `Trunk: leans back. ${name} is holding the spine upright.`,
+      (name) => `Trunk: shifts back to guard. Sore ${name} is protecting the back.`,
+    );
   }
-  if (pose.lumbarFlex - target.lumbarFlex > 3.5) {
-    add("lumbarFlex", (name) => `Trunk: bends forward a little more. ${name} is pulling the belly.`);
+  if (pose.lumbarFlex - target.lumbarFlex > 3.0) {
+    add(
+      "lumbarFlex",
+      (name) => `Trunk: bends forward a little more. ${name} is pulling the belly.`,
+      (name) => `Trunk: eases forward to guard. Sore ${name} is protecting against stretch.`,
+    );
   }
   return lines;
 }

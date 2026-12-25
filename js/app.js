@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=21";
-import { solveFrame, solveRest } from "./solver.js?v=21";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=21";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=22";
+import { solveFrame, solveRest } from "./solver.js?v=22";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=22";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -185,7 +185,7 @@ function restore() {
 
 function tightnessPreset(kind) {
   if (kind === "stiff") return 0.8;
-  if (kind === "sore") return 0.35;
+  if (kind === "sore") return 0;
   return 0;
 }
 
@@ -362,7 +362,10 @@ function cameraTitle() {
 }
 
 function syncBody() {
-  const result = state.walk ? solveFrame(state.walkT, state.tightness, state.playing ? lastPose : null) : solveRest(state.tightness);
+  const marks = markStates();
+  const result = state.walk
+    ? solveFrame(state.walkT, state.tightness, state.playing ? lastPose : null, marks)
+    : solveRest(state.tightness, marks);
   lastPose = result.pose;
   bodyResult = result;
   setBodyPose(result);
@@ -370,6 +373,7 @@ function syncBody() {
     layer: state.layer,
     selected: state.selected,
     tightness: state.tightness,
+    marks,
     glow: glowMap(result.pose),
     debug: state.debug,
     playing: state.playing && !reduceMotion.matches,
@@ -848,18 +852,11 @@ function paintSelection() {
   });
 }
 
-function renderDetail() {
-  const muscle = muscleById(state.selected);
-  if (!muscle) {
-    detailHost.innerHTML = `
-      <p class="quiet">Tap a muscle to see its name and what it does.</p>
-      <p class="quiet small">R and L are the body's own left and right.</p>
-    `;
-    return;
-  }
+function muscleDetailMarkup(muscle) {
   const move = moveLine(muscle);
   const mark = markStates()[muscle.id];
-  detailHost.innerHTML = `
+  const pct = Math.round((state.tightness[muscle.id] || 0) * 100);
+  return `
     <p class="side-pill">${sideLabel(muscle.side)}</p>
     <h2>${escapeHtml(muscle.name)}</h2>
     <p class="action">${escapeHtml(muscle.action)}</p>
@@ -870,11 +867,30 @@ function renderDetail() {
       <button type="button" data-mark="clear" ${mark ? "" : "hidden"}>Clear</button>
     </div>
     <label class="tightness">
-      <span>Tightness <b id="tight-readout">${Math.round((state.tightness[muscle.id] || 0) * 100)}%</b></span>
-      <input id="tightness" type="range" min="0" max="100" step="1" value="${Math.round((state.tightness[muscle.id] || 0) * 100)}" aria-label="How tight this muscle is">
+      <span>Tightness <b data-tight-readout>${pct}%</b></span>
+      <input data-tightness-slider type="range" min="0" max="100" step="1" value="${pct}" aria-label="How tight this muscle is">
     </label>
-    <p class="quiet small">Stiff sets 80%. Sore sets 35%. The 3D body shortens the muscle and lets it pull.</p>
+    <p class="quiet small">Stiff sets 80% tightness and pulls even at rest. Sore guards against stretch during movement without forcing resting tightness.</p>
   `;
+}
+
+function renderDetail() {
+  const muscle = muscleById(state.selected);
+  if (!muscle) {
+    detailHost.hidden = false;
+    detailHost.innerHTML = `
+      <p class="quiet">Tap a muscle to see its name and what it does.</p>
+      <p class="quiet small">R and L are the body's own left and right.</p>
+    `;
+    return;
+  }
+  // When the muscle list is open, show the detail + controls inline right underneath the tapped row
+  if (state.listOpen) {
+    detailHost.hidden = true;
+    return;
+  }
+  detailHost.hidden = false;
+  detailHost.innerHTML = muscleDetailMarkup(muscle);
 }
 
 function renderList() {
@@ -886,6 +902,7 @@ function renderList() {
     return;
   }
 
+  const marks = markStates();
   const present = new Map();
   for (const muscle of activeMuscles()) {
     const id = resolvedId(muscle.id);
@@ -914,10 +931,19 @@ function renderList() {
       button.type = "button";
       button.className = "chip";
       if (muscle.id === state.selected) button.classList.add("is-selected");
+      const m = marks[muscle.id];
+      if (m?.kind === "stiff") button.classList.add("is-stiff");
+      else if (m?.kind === "sore") button.classList.add("is-sore");
       button.dataset.id = muscle.id;
       button.innerHTML = `<span>${escapeHtml(muscle.name)}</span><span class="chip-side">${sideLabel(muscle.side).slice(0, 1)}</span>`;
       button.addEventListener("click", () => select(muscle.id));
       block.appendChild(button);
+      if (muscle.id === state.selected) {
+        const inline = document.createElement("div");
+        inline.className = "inline-detail";
+        inline.innerHTML = muscleDetailMarkup(muscle);
+        block.appendChild(inline);
+      }
     }
     fragment.appendChild(block);
   }

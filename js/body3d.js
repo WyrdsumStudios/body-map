@@ -13,10 +13,14 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=21";
+import { idlePose } from "./solver.js?v=22";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
+const STIFF_COLOR = new THREE.Color("#c84a5b");
+const SORE_COLOR = new THREE.Color("#e88c44");
+const SORE_GLOW = new THREE.Color("#ffb660");
+const WORK_GLOW = new THREE.Color("#f29d8d");
 const FLOOR = 0.012;
 
 const PRESETS = {
@@ -31,6 +35,8 @@ let scene;
 let camera;
 let controls;
 let mesh;
+let floorMesh;
+let groundOffset = 0;
 let strand;
 let arrows = [];
 let regionIds = [];
@@ -49,6 +55,7 @@ let look = {
   layer: "muscles",
   selected: null,
   tightness: {},
+  marks: {},
   glow: {},
   debug: false,
   playing: false,
@@ -57,6 +64,8 @@ let look = {
 };
 let currentPose = null;
 let tensions = {};
+let guarding = {};
+let activity = {};
 let blame = {};
 let cameraPreset = "three";
 let cameraFrom = new THREE.Vector3();
@@ -140,6 +149,7 @@ export function mountBody(element, pick) {
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = 0.001;
   floor.receiveShadow = true;
+  floorMesh = floor;
   scene.add(floor);
 
   const strandGeom = new THREE.BufferGeometry();
@@ -184,6 +194,8 @@ export function setBodyPose(result) {
   if (!result) return;
   currentPose = result.pose;
   tensions = result.tensions || {};
+  guarding = result.guarding || {};
+  activity = result.activity || {};
   blame = result.blame || {};
 }
 
@@ -213,15 +225,20 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=21");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=22");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
   scene.add(mesh);
   const positions = mesh.geometry.attributes.position;
+  const normalsAttr = mesh.geometry.attributes.normal;
   const vertices = [];
-  for (let i = 0; i < positions.count; i += 1) vertices.push([positions.getX(i), positions.getY(i), positions.getZ(i)]);
-  const regions = assignRegions(vertices);
+  const normals = [];
+  for (let i = 0; i < positions.count; i += 1) {
+    vertices.push([positions.getX(i), positions.getY(i), positions.getZ(i)]);
+    normals.push([normalsAttr.getX(i), normalsAttr.getY(i), normalsAttr.getZ(i)]);
+  }
+  const regions = assignRegions(vertices, normals);
   regionIds = regions.ids;
   baseColors = regions.colors.map((hex) => new THREE.Color(hex));
   fibre = regions.fibre;
@@ -279,8 +296,22 @@ export function applyBodyShape(profile) {
         girth = (scales.underbust || 1) * (1 - u) + (scales.bust || 1) * u;
       }
       const along = (to.length || from.length) / (from.length || 1);
-      local[0] *= girth;
-      local[2] *= girth;
+      // Smoothly taper upper thoracic width toward shoulder width so armpits flow without pinching,
+      // and keep posterior pelvis depth balanced so side profile stays natural.
+      const alongU0 = Math.max(0, Math.min(1, local[1] / (from.length || 1)));
+      let xGirth = girth;
+      let zGirth = girth;
+      if (name === "thoracic" && alongU0 > 0.45) {
+        const t = (alongU0 - 0.45) / 0.55;
+        const smoothT = t * t * (3 - 2 * t);
+        const targetX = scales.width.clavicle || girth;
+        xGirth = girth + (targetX - girth) * smoothT * 0.55;
+      }
+      if (name === "pelvis" && local[2] < 0) {
+        zGirth = Math.min(girth, 0.9);
+      }
+      local[0] *= xGirth;
+      local[2] *= zGirth;
       local[1] *= along;
       // Front of the belly and back of the hips, so a soft middle reads as
       // a belly that sits forward and glutes that sit back, not a wider tube.
@@ -324,7 +355,7 @@ export function applyBodyShape(profile) {
   }
   mesh.updateMatrixWorld(true);
   mesh.skeleton.calculateInverses();
-  const regions = assignRegions(packedVertices(out));
+  const regions = assignRegions(packedVertices(out), packedVertices(mesh.geometry.attributes.normal.array));
   regionIds = regions.ids;
   baseColors = regions.colors.map((hex) => new THREE.Color(hex));
   fibre = regions.fibre;
@@ -373,6 +404,31 @@ function render() {
   renderer.render(scene, camera);
 }
 
+function lowestFootY() {
+  if (!mesh) return 0;
+  mesh.skeleton.update();
+  const pos = mesh.geometry.attributes.position;
+  const index = mesh.geometry.attributes.skinIndex;
+  const weight = mesh.geometry.attributes.skinWeight;
+  const bones = mesh.skeleton.boneMatrices;
+  let minY = Infinity;
+  for (let i = 0; i < pos.count; i += 1) {
+    const vy = pos.getY(i);
+    if (vy > 0.25) continue;
+    const vx = pos.getX(i);
+    const vz = pos.getZ(i);
+    let y = 0;
+    const joints = [index.getX(i), index.getY(i), index.getZ(i), index.getW(i)];
+    const weights = [weight.getX(i), weight.getY(i), weight.getZ(i), weight.getW(i)];
+    for (let k = 0; k < 4; k += 1) {
+      const o = joints[k] * 16;
+      y += (bones[o + 1] * vx + bones[o + 5] * vy + bones[o + 9] * vz + bones[o + 13]) * weights[k];
+    }
+    if (y < minY) minY = y;
+  }
+  return Number.isFinite(minY) ? minY : 0;
+}
+
 function applyPose(pose) {
   const rig = prepareRig();
   const world = poseWorldPublic(pose);
@@ -387,6 +443,18 @@ function applyPose(pose) {
     bone.quaternion.set(local[0], local[1], local[2], local[3]);
     if (bone.name === "pelvis") bone.position.y = pose.pelvisY;
   });
+  mesh.position.y = 0;
+  mesh.updateMatrixWorld(true);
+  // Seat the lowest sole vertex cleanly flush on top of the floor disc (zero sinking or floating)
+  const floorY = floorMesh ? floorMesh.position.y : 0.001;
+  const minY = lowestFootY();
+  if (!look.walking) {
+    groundOffset = floorY - minY;
+    mesh.position.y = groundOffset;
+  } else {
+    // During walk, prevent any sole vertex dipping below the floor while preserving natural vertical bob
+    mesh.position.y = Math.max(groundOffset, floorY - minY);
+  }
   mesh.updateMatrixWorld(true);
 }
 
@@ -421,15 +489,18 @@ function regionColor(id, border, along) {
   const color = new THREE.Color(GROUP_PASTEL[muscle?.group] || "#f3e7dc");
   const hsl = { h: 0, s: 0, l: 0 };
   color.getHSL(hsl);
+  // Hash by unsided muscle key so left and right stay symmetrical while neighboring straps read distinctly
+  const key = id.replace(/^[rl]-/, "");
   let hash = 0;
-  for (const ch of id) hash = (hash * 33 + ch.charCodeAt(0)) >>> 0;
-  hsl.h = (hsl.h + ((hash % 5) - 2) * 0.012 + 1) % 1;
-  hsl.s = Math.min(0.48, Math.max(0.3, hsl.s));
-  hsl.l = Math.max(0.62, Math.min(0.78, hsl.l + ((hash % 3) - 1) * 0.022));
-  // Subtle anatomical seam contour between neighboring muscles + delicate fibre grain
-  hsl.l -= Math.min(0.065, border * 0.055);
-  hsl.l += Math.sin((along || 0) * 90) * 0.007;
-  color.setHSL(hsl.h, hsl.s, Math.max(0.48, Math.min(0.84, hsl.l)));
+  for (const ch of key) hash = (hash * 33 + ch.charCodeAt(0)) >>> 0;
+  hsl.h = (hsl.h + ((hash % 7) - 3) * 0.011 + 1) % 1;
+  hsl.s = Math.min(0.48, Math.max(0.28, hsl.s + ((hash % 3) - 1) * 0.03));
+  hsl.l = Math.max(0.61, Math.min(0.79, hsl.l + ((hash % 5) - 2) * 0.018));
+  // Crisp anatomical seam contour between neighboring muscles + delicate fibre grain
+  const seam = border > 0.22 ? (border - 0.22) / 0.78 : 0;
+  hsl.l -= Math.min(0.11, seam * seam * 0.11);
+  hsl.l += Math.sin((along || 0) * 95) * 0.006;
+  color.setHSL(hsl.h, hsl.s, Math.max(0.44, Math.min(0.84, hsl.l)));
   return color;
 }
 
@@ -439,19 +510,44 @@ function paintColors(pulse) {
   if (mesh.material.vertexColors !== muscles) {
     mesh.material = skinMaterial(muscles);
   }
+  const breathPulse = look.reducedMotion ? 0 : (0.5 + 0.5 * Math.sin(elapsed * 3.8));
   for (let i = 0; i < regionIds.length; i += 1) {
     const id = regionIds[i];
     let color = CREAM;
     if (muscles && id) {
       const cov = coverage[i] ?? 1;
       const tight = Number(look.tightness?.[id]) || 0;
+      const mark = look.marks?.[id];
+      const isSore = mark?.kind === "sore";
+      const isStiff = mark?.kind === "stiff" || (!isSore && tight > 0.05);
       const selected = look.selected === id;
-      const glow = look.glow?.[id] ? 0.35 + 0.45 * pulse : 0;
-      const mix = Math.min(0.78, (selected ? 0.55 : 0) + tight * 0.34 + glow);
-      if (cov > 0.02 || mix > 0) {
+      const guardLoad = guarding[id] || 0;
+      const liveTension = tensions[id] || 0;
+      const workLoad = look.walking ? (activity[id] || 0) : 0;
+      const hasHighlight = isSore || isStiff || selected || workLoad > 0.16 || guardLoad > 0.05;
+
+      if (cov > 0.02 || hasHighlight) {
         const reg = regionColor(id, edge[i] || 0, fibre[i] || 0);
-        if (mix > 0) reg.lerp(BLUSH, mix);
-        const blend = Math.max(cov, mix > 0 ? Math.min(1, cov + 0.35) : 0);
+        if (isSore) {
+          // Warm amber/coral base for Sore, glowing brighter golden-amber when actively guarding mid-motion
+          const baseMix = 0.52 + 0.12 * breathPulse;
+          reg.lerp(SORE_COLOR, baseMix);
+          const guardBoost = Math.min(0.75, guardLoad * (0.52 + 0.25 * pulse));
+          if (guardBoost > 0.02) reg.lerp(SORE_GLOW, guardBoost);
+          if (tight > 0.05) reg.lerp(STIFF_COLOR, Math.min(0.35, tight * 0.35));
+        } else if (isStiff) {
+          // Deep crimson/rose for Stiff, pulsing brighter at peak tension
+          const stiffMix = Math.min(0.84, 0.34 + tight * 0.38 + liveTension * (0.14 + 0.14 * pulse));
+          reg.lerp(STIFF_COLOR, stiffMix);
+        } else if (workLoad > 0.16) {
+          // Live mid-movement strain glow on unmarked working muscles during Walk
+          const strainMix = Math.min(0.5, (workLoad - 0.16) * (0.48 + 0.18 * pulse));
+          reg.lerp(WORK_GLOW, strainMix);
+        }
+        if (selected) {
+          reg.lerp(isSore ? SORE_GLOW : BLUSH, 0.32);
+        }
+        const blend = Math.max(cov, hasHighlight ? Math.min(1, cov + 0.38) : 0);
         color = CREAM.clone().lerp(reg, blend);
       }
     }
@@ -472,8 +568,11 @@ function updateStrands(pose) {
       const id = `${side === "R" ? "r" : "l"}-${spec.key}`;
       const line = musclePolyline(world, spec, side);
       const tension = tensions[id] || 0;
+      const guard = guarding[id] || 0;
+      const isSore = look.marks?.[id]?.kind === "sore";
       const color = new THREE.Color(spec.color || "#e7cfc4");
-      if (look.debug) color.lerp(new THREE.Color("#9a3d4a"), Math.min(1, tension));
+      if (isSore || guard > 0.05) color.lerp(new THREE.Color("#e07b2e"), Math.min(1, 0.35 + guard * 0.65));
+      else if (look.debug) color.lerp(new THREE.Color("#9a2f40"), Math.min(1, tension));
       else color.lerp(BLUSH, Math.min(0.65, tension * 0.5));
       for (let i = 0; i < line.length - 1; i += 1) {
         positions.push(...line[i], ...line[i + 1]);
@@ -510,7 +609,8 @@ function updateArrows() {
     dir.normalize();
     const origin = new THREE.Vector3(...bone.pos);
     const length = Math.min(0.22, 0.05 + entry.size * 1.6);
-    const arrow = new THREE.ArrowHelper(dir, origin, length, 0xb76a74, 0.04, 0.025);
+    const arrowColor = entry.mode === "sore" ? 0xd97b34 : 0xb74b5a;
+    const arrow = new THREE.ArrowHelper(dir, origin, length, arrowColor, 0.04, 0.025);
     scene.add(arrow);
     arrows.push(arrow);
   }
