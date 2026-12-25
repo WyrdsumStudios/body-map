@@ -70,8 +70,8 @@ export function shapeScales(profile) {
   const waistRatio = ratio(profile, "waist") * fat;
   // The soft belly sits forward of the ribs. A smaller waist pulls it back.
   const belly = Math.max(0, waistRatio - 0.96) * 0.22;
-  // Glutes and the top of the thigh project back a little past the hip tape.
-  const glute = Math.max(0, hips * fat - 0.94) * 0.3;
+  // Glutes and the top of the thigh project back subtly past the hip tape.
+  const glute = Math.max(0, hips * fat - 0.94) * 0.11;
   const girth = {
     pelvis: hips * fat,
     lumbar: ratio(profile, "waist") * fat,

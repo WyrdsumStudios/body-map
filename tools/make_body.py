@@ -12,6 +12,7 @@ same bone names the solver already uses.
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import struct
@@ -22,6 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "assets" / "body" / "source"
 OUT_GLB = ROOT / "assets" / "body" / "female-mannequin.glb"
+OUT_GLTF = ROOT / "assets" / "body" / "female-mannequin.gltf"
 OUT_JS = ROOT / "js" / "rig-generated.js"
 TARGETS = (
     "caucasian-female-young.target",
@@ -220,13 +222,8 @@ def modest_surface(verts, faces, joints):
         cap = dist < 0.38
         nipple |= cap
     print(f"nipple cap vertices {int(nipple.sum())}")
-    for _ in range(8):
-        updated = verts.copy()
-        for index in np.flatnonzero(nipple):
-            ring = [other for other in nbrs[index] if not nipple[other]]
-            if ring:
-                updated[index] = verts[ring].mean(axis=0)
-        verts = updated
+    # Smooth nipple cap via topology-only relaxation (no spatial box artifacts)
+    verts = relax(verts, nbrs, nipple, 18, 0.55)
 
     hip_y = joints["l-upper-leg"][1]
     crotch = (
@@ -387,48 +384,113 @@ def rodrigues(axis, angle):
     return np.eye(3) + math.sin(angle) * skew + (1 - math.cos(angle)) * (skew @ skew)
 
 
-def repose_arms(verts, joints, bones, weight_index, weight_value):
-    """Hang each arm by rotating it about the shoulder, blended by skin weight."""
+def smoothstep(edge0, edge1, x):
+    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def repose_arms(verts, faces, joints, bones, weight_index, weight_value):
+    """Hang each arm naturally at the sides using smooth angle-weighted rotation.
+
+    Uses continuous Rodrigues rotation weighted per vertex (preventing hard
+    cutoffs, shoulder horns, and volume collapse), then gently relaxes the
+    MakeHuman 39-deg A-pose elbow bend down to a natural ~12-deg resting hang.
+    """
     verts = np.array(verts, np.float64, copy=True)
     joints = {key: np.array(value, np.float64) for key, value in joints.items()}
     names = [bone["name"] for bone in bones]
+    nbrs = neighbors_from_faces(len(verts), faces)
+
     for side in ("r", "l"):
         shoulder = joints[f"{side}-shoulder"]
         elbow = joints[f"{side}-elbow"]
-        current = elbow - shoulder
+        hand = joints[f"{side}-hand"]
         outward = -1.0 if side == "r" else 1.0
+
+        # Step 1: Rotate whole arm smoothly down from A-pose to relaxed hang
+        current = elbow - shoulder
         desired = np.array([
-            outward * math.sin(math.radians(14)),
-            -math.cos(math.radians(14)),
-            0.04,
+            outward * math.sin(math.radians(9.0)),
+            -math.cos(math.radians(9.0)),
+            -0.015,
         ])
         desired = desired / np.linalg.norm(desired)
-        start = current / (np.linalg.norm(current) or 1)
+        start = current / (np.linalg.norm(current) or 1.0)
         cross = np.cross(start, desired)
-        angle = math.acos(float(np.clip(np.dot(start, desired), -1, 1)))
-        if angle < 1e-3 or np.linalg.norm(cross) < 1e-6:
-            continue
-        rot = rodrigues(cross / np.linalg.norm(cross), angle)
-        arm = [names.index(name) for name in (f"humerus_{side}", f"forearm_{side}", f"hand_{side}")]
-        influence = np.zeros(len(verts))
-        for slot in range(4):
-            hit = np.isin(weight_index[:, slot], arm)
-            influence += np.where(hit, weight_value[:, slot], 0)
-        # Only the arm itself. A small chest weight was dragging the breast into spikes.
-        # Keep the breast. Only vertices outboard of the shoulder joint rotate.
-        if side == "r":
-            lateral = verts[:, 0] < shoulder[0] - 0.015
-        else:
-            lateral = verts[:, 0] > shoulder[0] + 0.015
-        move = (influence > 0.55) & lateral
-        offset = verts[move] - shoulder
-        verts[move] = (1 - influence[move, None]) * verts[move] + influence[move, None] * (shoulder + offset @ rot.T)
-        for key in (f"{side}-elbow", f"{side}-hand", f"{side}-hand-3"):
-            if key in joints:
-                joints[key] = shoulder + rot @ (joints[key] - shoulder)
-        print(f"arm {side} reposed {math.degrees(angle):.0f} deg, {int(move.sum())} verts")
-    return verts, joints
+        angle = math.acos(float(np.clip(np.dot(start, desired), -1.0, 1.0)))
+        if angle > 1e-3 and np.linalg.norm(cross) > 1e-6:
+            axis = cross / np.linalg.norm(cross)
+            arm_bones = [names.index(name) for name in (f"humerus_{side}", f"forearm_{side}", f"hand_{side}")]
+            influence = np.zeros(len(verts), dtype=np.float64)
+            for slot in range(4):
+                hit = np.isin(weight_index[:, slot], arm_bones)
+                influence += np.where(hit, weight_value[:, slot], 0.0)
 
+            # Smooth lateral ramp from medial shoulder margin outward (no hard step)
+            lat_dist = (verts[:, 0] - shoulder[0]) * outward
+            lat_ramp = smoothstep(-0.025, 0.065, lat_dist)
+            # Keep chest/breast front completely calm
+            front_chest = (
+                (verts[:, 2] > shoulder[2] + 0.045)
+                & (lat_dist < 0.03)
+                & (verts[:, 1] < shoulder[1] + 0.02)
+            )
+            w = smoothstep(0.08, 0.92, influence) * lat_ramp
+            w = np.where(front_chest, 0.0, w)
+
+            # Angle-weighted Rodrigues rotation preserves deltoid volume cleanly
+            active = np.flatnonzero(w > 1e-4)
+            for idx in active:
+                r = rodrigues(axis, float(w[idx]) * angle)
+                verts[idx] = shoulder + r @ (verts[idx] - shoulder)
+
+            rot_full = rodrigues(axis, angle)
+            for key in (f"{side}-elbow", f"{side}-hand", f"{side}-hand-3"):
+                if key in joints:
+                    joints[key] = shoulder + rot_full @ (joints[key] - shoulder)
+
+            # Light topology smoothing strictly along the shoulder/deltoid transition
+            seam = (w > 0.03) & (w < 0.97)
+            verts = relax(verts, nbrs, seam, 6, 0.38)
+            print(f"arm {side} shoulder reposed {math.degrees(angle):.1f} deg, {len(active)} verts, seam {int(seam.sum())}")
+
+        # Step 2: Gently unbend the ~39-deg MakeHuman elbow down to a relaxed ~12-deg hang
+        shoulder = joints[f"{side}-shoulder"]
+        elbow = joints[f"{side}-elbow"]
+        hand = joints[f"{side}-hand"]
+        upper_dir = (elbow - shoulder)
+        upper_dir = upper_dir / (np.linalg.norm(upper_dir) or 1.0)
+        fore_dir = (hand - elbow)
+        fore_dir = fore_dir / (np.linalg.norm(fore_dir) or 1.0)
+        elbow_bend = math.acos(float(np.clip(np.dot(upper_dir, fore_dir), -1.0, 1.0)))
+        target_bend = math.radians(11.0)
+        unbend = elbow_bend - target_bend
+        if unbend > math.radians(2.0):
+            # Rotate forearm+hand back toward upper_dir around elbow hinge axis
+            e_cross = np.cross(fore_dir, upper_dir)
+            if np.linalg.norm(e_cross) > 1e-6:
+                e_axis = e_cross / np.linalg.norm(e_cross)
+                fore_bones = [names.index(name) for name in (f"forearm_{side}", f"hand_{side}")]
+                f_inf = np.zeros(len(verts), dtype=np.float64)
+                for slot in range(4):
+                    hit = np.isin(weight_index[:, slot], fore_bones)
+                    f_inf += np.where(hit, weight_value[:, slot], 0.0)
+                # Only vertices on this arm's side and near/below elbow
+                lat_ok = (verts[:, 0] - shoulder[0]) * outward > -0.02
+                fw = smoothstep(0.10, 0.90, f_inf) * lat_ok.astype(np.float64)
+                f_active = np.flatnonzero(fw > 1e-4)
+                for idx in f_active:
+                    r = rodrigues(e_axis, float(fw[idx]) * unbend)
+                    verts[idx] = elbow + r @ (verts[idx] - elbow)
+                r_full = rodrigues(e_axis, unbend)
+                for key in (f"{side}-hand", f"{side}-hand-3"):
+                    if key in joints:
+                        joints[key] = elbow + r_full @ (joints[key] - elbow)
+                e_seam = (fw > 0.05) & (fw < 0.95)
+                verts = relax(verts, nbrs, e_seam, 4, 0.32)
+                print(f"arm {side} elbow relaxed {math.degrees(unbend):.1f} deg -> {math.degrees(target_bend):.1f} deg")
+
+    return verts, joints
 
 def to_metres(verts, joints):
     """Feet on the floor, height 1.68 m, facing +Z, anatomical right at -X."""
@@ -606,9 +668,23 @@ def skin_weights(vertices, bones):
         h = np.clip(np.einsum("vij,ij->vi", pa, ba) / denom, 0, 1)
         closest = heads[None, :, :] + ba[None, :, :] * h[:, :, None]
         dist = np.linalg.norm(pts[:, None, :] - closest, axis=2)
+        # Prevent cross-part bleed in BOTH dist and weights (so fallback never reassigns to wrong part).
+        bnames = [b["name"] for b in bones]
+        for side, sign in (("r", -1.0), ("l", 1.0)):
+            sh_idx = bnames.index(f"humerus_{side}")
+            cl_idx = bnames.index(f"clavicle_{side}")
+            sh_x = heads[sh_idx, 0]
+            sh_y = heads[sh_idx, 1]
+            arm_cols = [bnames.index(f"{p}_{side}") for p in ("humerus", "forearm", "hand")]
+            # Strictly medial to shoulder joint so upper arm deltoid is never clipped
+            medial = (pts[:, 0] * sign) < (sh_x * sign - 0.022)
+            low_torso = (pts[:, 1] < sh_y - 0.09) & ((pts[:, 0] * sign) < (sh_x * sign - 0.005))
+            front_breast = (pts[:, 2] > 0.055) & (pts[:, 1] < sh_y - 0.015) & ((pts[:, 0] * sign) < (sh_x * sign - 0.005))
+            for col in arm_cols:
+                dist[medial | low_torso | front_breast, col] = 10.0
+            dist[front_breast, cl_idx] = 10.0
         sigma = np.maximum(radii * 0.55, 0.018)
         weights = np.exp(-((dist / sigma) ** 2)).astype(np.float32)
-        # Fingers and the skull should not be stolen by the torso.
         index = np.argpartition(-weights, 4, axis=1)[:, :4]
         picked = np.take_along_axis(weights, index, axis=1)
         order = np.argsort(-picked, axis=1)
@@ -744,7 +820,12 @@ def glb_bytes(vertices, normals, tris, bones, joints, weights):
     out = b"glTF" + struct.pack("<II", 2, total)
     out += struct.pack("<I", len(js)) + b"JSON" + js
     out += struct.pack("<I", len(bin_blob)) + b"BIN\x00" + bin_blob
-    return out
+    gltf_embedded = dict(gltf)
+    gltf_embedded["buffers"] = [{
+        "byteLength": len(bin_blob),
+        "uri": "data:application/octet-stream;base64," + base64.b64encode(bin_blob).decode("ascii"),
+    }]
+    return out, json.dumps(gltf_embedded, separators=(",", ":"))
 
 
 def sole_local(bone, verts):
@@ -785,12 +866,14 @@ def write_js(bones, verts):
         {"key": "cervicalFlex", "bone": "cervical", "probe": "skull", "expect": [0, 0, 1]},
         {"key": "cervicalLat", "bone": "cervical", "probe": "skull", "expect": [-1, 0, 0]},
         {"key": "cervicalRot", "bone": "cervical", "offset": [0.06, 0.04, 0.04], "expect": [1, 0, 0]},
+        {"key": "headNod", "bone": "skull", "offset": [0, 0.08, 0.04], "expect": [0, -0.35, 0.93]},
     ]
     for side, outward in (("R", -1), ("L", 1)):
         tag = side.lower()
         dofs.extend([
             {"key": f"hipFlex.{side}", "bone": f"femur_{tag}", "probe": f"tibia_{tag}", "expect": [0, 0, 1]},
             {"key": f"hipAbd.{side}", "bone": f"femur_{tag}", "probe": f"tibia_{tag}", "expect": [outward, 0, 0]},
+            {"key": f"hipRot.{side}", "bone": f"femur_{tag}", "offset": [0, 0.15, 0.08], "expect": [outward, 0, 0]},
             {"key": f"knee.{side}", "bone": f"tibia_{tag}", "probe": f"foot_{tag}", "expect": [0, 0, -1]},
             {"key": f"ankle.{side}", "bone": f"foot_{tag}", "probe": f"toes_{tag}", "expect": [0, 1, 0]},
             {"key": f"toe.{side}", "bone": f"toes_{tag}", "offset": [0, 0.04, 0], "expect": [0, 1, 0]},
@@ -798,8 +881,10 @@ def write_js(bones, verts):
             {"key": f"shoulderRetract.{side}", "bone": f"clavicle_{tag}", "probe": f"humerus_{tag}", "expect": [-outward, 0, -1]},
             {"key": f"shoulderFlex.{side}", "bone": f"humerus_{tag}", "probe": f"forearm_{tag}", "expect": [0, 0, 1]},
             {"key": f"shoulderAbd.{side}", "bone": f"humerus_{tag}", "probe": f"forearm_{tag}", "expect": [outward, 0, 0]},
-            {"key": f"elbow.{side}", "bone": f"forearm_{tag}", "probe": f"hand_{tag}", "expect": [0, 0.6, 0.8]},
-            {"key": f"wrist.{side}", "bone": f"hand_{tag}", "offset": [0, 0.05, 0], "expect": [0, 1, 0.3]},
+            {"key": f"shoulderRot.{side}", "bone": f"humerus_{tag}", "offset": [0, 0.12, 0.08], "expect": [outward, 0, 0]},
+            {"key": f"elbow.{side}", "bone": f"forearm_{tag}", "probe": f"hand_{tag}", "expect": [0, 0.35, 0.94]},
+            {"key": f"forearmSup.{side}", "bone": f"forearm_{tag}", "offset": [0, 0.12, 0.08], "expect": [outward, 0, 0]},
+            {"key": f"wrist.{side}", "bone": f"hand_{tag}", "offset": [0, 0.06, 0], "expect": [-outward * 0.4, 0.3, 0.85]},
         ])
     text = """/* Generated by tools/make_body.py. Do not edit by hand.
  * MakeHuman hm08 young-adult female, skinned to the Body Map rig.
@@ -836,12 +921,11 @@ def main():
         p[1] -= body_min_y
         return p * scale
 
-    verts = melt_breast(place_many(shaped[body_ids]))
+    verts = place_many(shaped[body_ids])
     joints = {name: place_one(point) for name, point in raw_joints.items()}
     preview = make_bones(joints, verts)
     arm_i, arm_w = skin_weights(verts.astype(np.float32), preview)
-    verts, joints = repose_arms(verts, joints, preview, arm_i, arm_w)
-    verts = seat_breast_tips(verts)
+    verts, joints = repose_arms(verts, faces, joints, preview, arm_i, arm_w)
     tris = triangulate(faces)
     normals = vertex_normals(verts, tris)
     outward = np.mean(np.einsum("ij,ij->i", normals, verts - verts.mean(0)))
@@ -865,9 +949,13 @@ def main():
         if err > 1e-3:
             raise SystemExit(f"{bone['name']} bind error {err}")
     print(f"mesh {len(verts)} verts, {len(tris)} tris, height {verts[:,1].max()-verts[:,1].min():.3f}")
-    weights_i, weights_w = skin_weights(verts.astype(np.float32), bones)
+    # Reuse the clean A-pose skin weights (arm_i, arm_w) computed while arms were
+    # far from the torso and thighs, so hands/humerus never steal thigh or breast skin.
+    weights_i, weights_w = arm_i, arm_w
     OUT_GLB.parent.mkdir(parents=True, exist_ok=True)
-    OUT_GLB.write_bytes(glb_bytes(verts, normals, tris, bones, weights_i, weights_w))
+    glb_data, gltf_data = glb_bytes(verts, normals, tris, bones, weights_i, weights_w)
+    OUT_GLB.write_bytes(glb_data)
+    OUT_GLTF.write_text(gltf_data, encoding="utf-8")
     write_js(bones, verts)
     print(f"wrote {OUT_GLB} ({OUT_GLB.stat().st_size} bytes)")
 

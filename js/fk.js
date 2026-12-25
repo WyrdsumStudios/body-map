@@ -281,8 +281,11 @@ export function applyBodyProfile(profile) {
     const across = scales.width[kind] || scales.height;
     const girth = scales.girth[kind] || scales.fat;
     // The pelvis translation is the hip height, so it follows leg length.
-    // The pelvis bone itself (up into the waist) follows the torso.
-    const yScale = kind === "pelvis" ? scales.leg : along;
+    // Child bone translation along Y sits at the parent bone's tail, so it
+    // follows the parent bone's length scale (keeping shoulders & joints locked).
+    const parentKind = bone.parent ? kindOf(bone.parent) : null;
+    const parentAlong = parentKind ? (scales.length[parentKind] || scales.height) : scales.leg;
+    const yScale = kind === "pelvis" ? scales.leg : parentAlong;
     const lengthScale = kind === "pelvis" ? scales.torso : along;
     bone.translation = [orig.translation[0] * across, orig.translation[1] * yScale, orig.translation[2] * scales.height];
     bone.length = orig.length * lengthScale;
