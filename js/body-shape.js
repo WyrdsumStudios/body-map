@@ -93,7 +93,7 @@ export function shapeScales(profile) {
     thoracic: torso,
     cervical: torso,
     skull: height,
-    clavicle: 1 + (shoulder - 1) * 0.65,
+    clavicle: 1 + (shoulder - 1) * 0.08,
     humerus: height,
     forearm: height,
     hand: height,
@@ -104,7 +104,10 @@ export function shapeScales(profile) {
   };
   // Shoulder width moves the shoulder joints out. Hip circumference is a
   // girth, so it does not also push the hip joints apart.
-  const shoulderBlend = 1 + (shoulder - 1) * 0.65;
+  // biacromial 40 vs the mesh's 33 used to push the shoulders well past the
+  // ribcage and open a gap under the arms. Keep most of the measured width,
+  // but do not stretch the shoulder joints that far out.
+  const shoulderBlend = 1 + (shoulder - 1) * 0.08;
   const width = {
     clavicle: shoulderBlend,
     humerus: shoulderBlend,

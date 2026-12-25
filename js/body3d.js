@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=22";
+import { idlePose } from "./solver.js?v=24";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -225,7 +225,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=22");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=24");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -250,6 +250,7 @@ async function loadMesh() {
   basePositions = new Float32Array(mesh.geometry.attributes.position.array);
   baseFrames = captureFrames();
   ready = true;
+  polishChest(mesh.geometry);
   paintColors(0);
   if (queuedShape) applyBodyShape(queuedShape);
   resize();
@@ -346,6 +347,7 @@ export function applyBodyShape(profile) {
   positions.array.set(out);
   positions.needsUpdate = true;
   mesh.geometry.computeVertexNormals();
+  polishChest(mesh.geometry);
   const rig = prepareRig();
   for (const bone of mesh.skeleton.bones) {
     const spec = rig.bones[bone.name];
@@ -456,6 +458,132 @@ function applyPose(pose) {
     mesh.position.y = Math.max(groundOffset, floorY - minY);
   }
   mesh.updateMatrixWorld(true);
+}
+
+
+function polishChest(geometry) {
+  const positions = geometry.attributes.position;
+  const index = geometry.index;
+  if (!positions || !index) return;
+  const count = positions.count;
+  const nbrs = Array.from({ length: count }, () => []);
+  const idx = index.array;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+    nbrs[a].push(b, c);
+    nbrs[b].push(a, c);
+    nbrs[c].push(a, b);
+  }
+
+  // Fit each anterior breast from a ring around the nipple, then seat the
+  // nipple disk on that surface so a dimple or bump cannot remain.
+  for (const sign of [-1, 1]) {
+    const cx = sign * 0.090;
+    const cy = 1.226;
+    const ring = [];
+    const disk = [];
+    for (let i = 0; i < count; i += 1) {
+      const x = positions.getX(i);
+      const y = positions.getY(i);
+      const z = positions.getZ(i);
+      if (z < 0.08 || Math.sign(x || sign) !== sign) continue;
+      const r = Math.hypot(x - cx, y - cy);
+      if (r < 0.016) disk.push(i);
+      else if (r < 0.038 && r > 0.020) ring.push(i);
+    }
+    if (ring.length < 8 || disk.length < 3) continue;
+    // z = a + b*x + c*y + d*x^2 + e*y^2 + f*x*y
+    const A = [];
+    const rhs = [];
+    for (const i of ring) {
+      const x = positions.getX(i) - cx;
+      const y = positions.getY(i) - cy;
+      A.push([1, x, y, x * x, y * y, x * y]);
+      rhs.push(positions.getZ(i));
+    }
+    const coef = fitQuadratic(A, rhs);
+    if (!coef) continue;
+    for (const i of disk) {
+      const x = positions.getX(i) - cx;
+      const y = positions.getY(i) - cy;
+      const z = coef[0] + coef[1] * x + coef[2] * y + coef[3] * x * x + coef[4] * y * y + coef[5] * x * y;
+      positions.setZ(i, z);
+    }
+  }
+
+  const chest = [];
+  for (let i = 0; i < count; i += 1) {
+    const x = positions.getX(i);
+    const y = positions.getY(i);
+    const z = positions.getZ(i);
+    if (Math.abs(x) > 0.025 && Math.abs(x) < 0.13 && y > 1.14 && y < 1.275 && z > 0.08) chest.push(i);
+  }
+  for (let iter = 0; iter < 16; iter += 1) {
+    const next = chest.map((i) => {
+      const ring = nbrs[i];
+      if (!ring.length) return [positions.getX(i), positions.getY(i), positions.getZ(i)];
+      let x = 0, y = 0, z = 0;
+      for (const j of ring) {
+        x += positions.getX(j);
+        y += positions.getY(j);
+        z += positions.getZ(j);
+      }
+      const n = ring.length;
+      return [
+        positions.getX(i) * 0.25 + (x / n) * 0.75,
+        positions.getY(i) * 0.25 + (y / n) * 0.75,
+        positions.getZ(i) * 0.15 + (z / n) * 0.85,
+      ];
+    });
+    chest.forEach((i, k) => positions.setXYZ(i, next[k][0], next[k][1], next[k][2]));
+  }
+  positions.needsUpdate = true;
+  geometry.computeVertexNormals();
+  const normals = geometry.attributes.normal;
+  for (let iter = 0; iter < 20; iter += 1) {
+    const next = chest.map((i) => {
+      let sx = 0, sy = 0, sz = 0, n = 0;
+      for (const j of nbrs[i]) {
+        sx += normals.getX(j);
+        sy += normals.getY(j);
+        sz += Math.max(0.2, normals.getZ(j));
+        n += 1;
+      }
+      if (!n) return [0, 0, 1];
+      const x = sx / n;
+      const y = sy / n;
+      const z = Math.max(0.55, sz / n);
+      const len = Math.hypot(x, y, z) || 1;
+      return [x / len, y / len, z / len];
+    });
+    chest.forEach((i, k) => normals.setXYZ(i, next[k][0], next[k][1], next[k][2]));
+  }
+  normals.needsUpdate = true;
+}
+
+function fitQuadratic(A, rhs) {
+  const n = 6;
+  const M = Array.from({ length: n }, () => Array(n + 1).fill(0));
+  for (let r = 0; r < A.length; r += 1) {
+    for (let i = 0; i < n; i += 1) {
+      for (let j = 0; j < n; j += 1) M[i][j] += A[r][i] * A[r][j];
+      M[i][n] += A[r][i] * rhs[r];
+    }
+  }
+  for (let i = 0; i < n; i += 1) {
+    let pivot = i;
+    for (let r = i + 1; r < n; r += 1) if (Math.abs(M[r][i]) > Math.abs(M[pivot][i])) pivot = r;
+    if (Math.abs(M[pivot][i]) < 1e-12) return null;
+    [M[i], M[pivot]] = [M[pivot], M[i]];
+    const div = M[i][i];
+    for (let j = i; j <= n; j += 1) M[i][j] /= div;
+    for (let r = 0; r < n; r += 1) {
+      if (r === i) continue;
+      const f = M[r][i];
+      for (let j = i; j <= n; j += 1) M[r][j] -= f * M[i][j];
+    }
+  }
+  return M.map((row) => row[n]);
 }
 
 function skinMaterial(vertexColors) {
