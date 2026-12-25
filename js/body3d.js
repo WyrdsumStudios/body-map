@@ -13,8 +13,9 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
+import { idlePose } from "./solver.js?v=21";
 
-const CREAM = new THREE.Color("#efe4da");
+const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
 const FLOOR = 0.012;
 
@@ -36,6 +37,8 @@ let regionIds = [];
 let baseColors = [];
 let fibre = new Float32Array();
 let edge = new Float32Array();
+let coverage = new Float32Array();
+let elapsed = 0;
 let basePositions = null;
 let baseFrames = null;
 let host;
@@ -49,6 +52,8 @@ let look = {
   glow: {},
   debug: false,
   playing: false,
+  walking: false,
+  reducedMotion: false,
 };
 let currentPose = null;
 let tensions = {};
@@ -68,6 +73,8 @@ export function mountBody(element, pick) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.className = "body-canvas";
@@ -86,10 +93,10 @@ export function mountBody(element, pick) {
   controls.minPolarAngle = 0.2;
   controls.update();
 
-  const hemi = new THREE.HemisphereLight("#fff6ee", "#e6d3c8", 0.85);
+  const hemi = new THREE.HemisphereLight("#fffaf5", "#e7d6cb", 0.98);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight("#fffaf4", 1.15);
-  sun.position.set(1.1, 2.4, 1.5);
+  const sun = new THREE.DirectionalLight("#fff8f0", 1.22);
+  sun.position.set(1.3, 2.5, 1.9);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
   sun.shadow.camera.near = 0.4;
@@ -100,13 +107,35 @@ export function mountBody(element, pick) {
   sun.shadow.camera.bottom = -0.4;
   sun.shadow.bias = -0.0004;
   scene.add(sun);
-  const fill = new THREE.DirectionalLight("#f3e4ea", 0.35);
-  fill.position.set(-1.4, 1.2, -0.6);
+  const fill = new THREE.DirectionalLight("#f4e8f0", 0.46);
+  fill.position.set(-1.6, 1.25, 0.8);
   scene.add(fill);
+  const rim = new THREE.DirectionalLight("#fff1e4", 0.58);
+  rim.position.set(-1.1, 1.85, -1.9);
+  scene.add(rim);
 
+  // Soft radial-faded floor disc so the shadow blends seamlessly into the card
+  const discCanvas = document.createElement("canvas");
+  discCanvas.width = 128;
+  discCanvas.height = 128;
+  const dctx = discCanvas.getContext("2d");
+  const grad = dctx.createRadialGradient(64, 64, 8, 64, 64, 62);
+  grad.addColorStop(0, "rgba(255, 255, 255, 0.82)");
+  grad.addColorStop(0.55, "rgba(255, 255, 255, 0.45)");
+  grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+  dctx.fillStyle = grad;
+  dctx.fillRect(0, 0, 128, 128);
+  const discAlpha = new THREE.CanvasTexture(discCanvas);
   const floor = new THREE.Mesh(
-    new THREE.CircleGeometry(0.62, 48),
-    new THREE.MeshStandardMaterial({ color: "#f6f0ea", roughness: 1, metalness: 0 }),
+    new THREE.CircleGeometry(0.68, 48),
+    new THREE.MeshStandardMaterial({
+      color: "#f5ede5",
+      roughness: 1,
+      metalness: 0,
+      transparent: true,
+      alphaMap: discAlpha,
+      depthWrite: false,
+    }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = 0.001;
@@ -184,7 +213,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.glb");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=21");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -197,6 +226,8 @@ async function loadMesh() {
   baseColors = regions.colors.map((hex) => new THREE.Color(hex));
   fibre = regions.fibre;
   edge = regions.edge;
+  coverage = regions.coverage;
+  coverage = regions.coverage;
   const colors = new Float32Array(positions.count * 3);
   mesh.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   basePositions = new Float32Array(mesh.geometry.attributes.position.array);
@@ -260,9 +291,10 @@ export function applyBodyShape(profile) {
         local[2] += (scales.belly || 0) * front * Math.max(0, low);
       }
       if ((name === "pelvis" || name === "femur_r" || name === "femur_l") && local[2] < 0) {
-        const back = Math.min(1, -local[2] / 0.06);
-        const proximal = name === "pelvis" ? 1 : Math.max(0, 1 - alongU / 0.4);
-        local[2] -= (scales.glute || 0) * back * proximal;
+        const back = Math.min(1, -local[2] / 0.075);
+        const smoothBack = back * back * (3 - 2 * back);
+        const proximal = name === "pelvis" ? Math.sin(alongU * Math.PI) * 0.65 + 0.35 : Math.max(0, 1 - alongU / 0.35) ** 2;
+        local[2] -= (scales.glute || 0) * smoothBack * proximal;
       }
       const placed = quatRot(to.quat, local);
       moved[0] += (to.pos[0] + placed[0]) * influence;
@@ -329,10 +361,14 @@ function render() {
     camera.position.lerpVectors(cameraFrom, cameraTo, u);
   }
   controls.update();
-  if (mesh && currentPose) applyPose(currentPose);
+  elapsed += dt;
+  const displayPose = currentPose && !look.walking && !look.reducedMotion
+    ? idlePose(currentPose, elapsed)
+    : currentPose;
+  if (mesh && displayPose) applyPose(displayPose);
   const pulse = look.playing ? 0.5 + 0.5 * Math.sin(performance.now() / 220) : 0;
   if (mesh) paintColors(pulse);
-  if (mesh && currentPose) updateStrands(currentPose);
+  if (mesh && displayPose) updateStrands(displayPose);
   updateArrows();
   renderer.render(scene, camera);
 }
@@ -356,14 +392,14 @@ function applyPose(pose) {
 
 function skinMaterial(vertexColors) {
   return new THREE.MeshPhysicalMaterial({
-    color: vertexColors ? "#ffffff" : "#f6ebe3",
-    roughness: 0.55,
+    color: vertexColors ? "#ffffff" : "#f6eae0",
+    roughness: 0.52,
     metalness: 0,
-    sheen: 0.85,
-    sheenRoughness: 0.32,
-    sheenColor: new THREE.Color("#fff6ef"),
-    clearcoat: 0.08,
-    clearcoatRoughness: 0.65,
+    sheen: 0.9,
+    sheenRoughness: 0.36,
+    sheenColor: new THREE.Color("#fff8f2"),
+    clearcoat: 0.06,
+    clearcoatRoughness: 0.72,
     vertexColors,
   });
 }
@@ -380,18 +416,20 @@ const GROUP_PASTEL = {
   leg: "#b7a6dc",
 };
 
-function regionColor(id, border) {
+function regionColor(id, border, along) {
   const muscle = muscleById(id);
-  const color = new THREE.Color(GROUP_PASTEL[muscle?.group] || "#efe4da");
+  const color = new THREE.Color(GROUP_PASTEL[muscle?.group] || "#f3e7dc");
   const hsl = { h: 0, s: 0, l: 0 };
   color.getHSL(hsl);
   let hash = 0;
   for (const ch of id) hash = (hash * 33 + ch.charCodeAt(0)) >>> 0;
-  hsl.h = (hsl.h + ((hash % 5) - 2) * 0.01 + 1) % 1;
-  hsl.s = Math.min(0.46, Math.max(0.28, hsl.s));
-  hsl.l = Math.max(0.58, Math.min(0.74, hsl.l + ((hash % 3) - 1) * 0.02));
-  if (border > 0.82) hsl.l -= 0.06;
-  color.setHSL(hsl.h, hsl.s, hsl.l);
+  hsl.h = (hsl.h + ((hash % 5) - 2) * 0.012 + 1) % 1;
+  hsl.s = Math.min(0.48, Math.max(0.3, hsl.s));
+  hsl.l = Math.max(0.62, Math.min(0.78, hsl.l + ((hash % 3) - 1) * 0.022));
+  // Subtle anatomical seam contour between neighboring muscles + delicate fibre grain
+  hsl.l -= Math.min(0.065, border * 0.055);
+  hsl.l += Math.sin((along || 0) * 90) * 0.007;
+  color.setHSL(hsl.h, hsl.s, Math.max(0.48, Math.min(0.84, hsl.l)));
   return color;
 }
 
@@ -405,12 +443,17 @@ function paintColors(pulse) {
     const id = regionIds[i];
     let color = CREAM;
     if (muscles && id) {
-      color = regionColor(id, edge[i] || 0);
+      const cov = coverage[i] ?? 1;
       const tight = Number(look.tightness?.[id]) || 0;
       const selected = look.selected === id;
       const glow = look.glow?.[id] ? 0.35 + 0.45 * pulse : 0;
       const mix = Math.min(0.78, (selected ? 0.55 : 0) + tight * 0.34 + glow);
-      if (mix > 0) color.lerp(BLUSH, mix);
+      if (cov > 0.02 || mix > 0) {
+        const reg = regionColor(id, edge[i] || 0, fibre[i] || 0);
+        if (mix > 0) reg.lerp(BLUSH, mix);
+        const blend = Math.max(cov, mix > 0 ? Math.min(1, cov + 0.35) : 0);
+        color = CREAM.clone().lerp(reg, blend);
+      }
     }
     colors.setXYZ(i, color.r, color.g, color.b);
   }
@@ -545,10 +588,21 @@ function quatRot(q, v) {
 
 function parseGlb(buffer) {
   const view = new DataView(buffer);
-  const jsonLength = view.getUint32(12, true);
-  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, jsonLength)).replaceAll("\0", ""));
-  const binStart = 20 + jsonLength + 8;
-  const bin = new Uint8Array(buffer, binStart);
+  let json;
+  let bin;
+  if (view.getUint32(0, true) === 0x46546c67) {
+    const jsonLength = view.getUint32(12, true);
+    json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, jsonLength)).replaceAll("\0", ""));
+    const binStart = 20 + jsonLength + 8;
+    bin = new Uint8Array(buffer, binStart);
+  } else {
+    json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer)));
+    const uri = json.buffers[0].uri;
+    const b64 = uri.slice(uri.indexOf(",") + 1);
+    const raw = atob(b64);
+    bin = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) bin[i] = raw.charCodeAt(i);
+  }
   const views = json.bufferViews;
   const accessors = json.accessors;
 

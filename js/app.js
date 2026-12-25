@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=20";
-import { solveFrame, solveRest } from "./solver.js?v=20";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=20";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=21";
+import { solveFrame, solveRest } from "./solver.js?v=21";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=21";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -373,6 +373,8 @@ function syncBody() {
     glow: glowMap(result.pose),
     debug: state.debug,
     playing: state.playing && !reduceMotion.matches,
+    walking: state.walk && state.surface === "body",
+    reducedMotion: reduceMotion.matches,
   });
 }
 

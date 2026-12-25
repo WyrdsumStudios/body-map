@@ -69,6 +69,7 @@ export function tensionOf(spec, length, rest, tightness) {
 const UNSIDED = new Set([
   "hipFlex",
   "hipAbd",
+  "hipRot",
   "knee",
   "ankle",
   "toe",
@@ -76,7 +77,9 @@ const UNSIDED = new Set([
   "shoulderRetract",
   "shoulderFlex",
   "shoulderAbd",
+  "shoulderRot",
   "elbow",
+  "forearmSup",
   "wrist",
 ]);
 
@@ -164,14 +167,18 @@ export function assignRegions(vertices) {
   const colors = new Array(vertices.length);
   const fibre = new Float32Array(vertices.length);
   const edge = new Float32Array(vertices.length);
+  const coverage = new Float32Array(vertices.length);
   for (let i = 0; i < vertices.length; i += 1) {
     const v = vertices[i];
     let best = null;
     let bestScore = Infinity;
+    let secondScore = Infinity;
     let nearest = null;
     let nearestDist = Infinity;
+    let secondNearestDist = Infinity;
     let nearestAlong = 0;
     let bestAlong = 0;
+    let bestDist = Infinity;
     let bestRadius = 0.05;
     for (const claim of claims) {
       let dist = Infinity;
@@ -188,17 +195,24 @@ export function assignRegions(vertices) {
       }
       if (line.length === 1) dist = Math.hypot(v[0] - line[0][0], v[1] - line[0][1], v[2] - line[0][2]);
       if (dist < nearestDist) {
+        secondNearestDist = nearestDist;
         nearestDist = dist;
         nearest = claim;
         nearestAlong = along;
+      } else if (dist < secondNearestDist) {
+        secondNearestDist = dist;
       }
       if (dist <= claim.radius) {
-        const score = dist - claim.priority * 0.012;
+        const score = dist - claim.priority * 0.008;
         if (score < bestScore) {
+          secondScore = bestScore;
           bestScore = score;
           best = claim;
           bestAlong = along;
+          bestDist = dist;
           bestRadius = claim.radius;
+        } else if (score < secondScore) {
+          secondScore = score;
         }
       }
     }
@@ -206,9 +220,17 @@ export function assignRegions(vertices) {
     ids[i] = winner ? winner.id : null;
     colors[i] = winner ? winner.color : "#efe4da";
     fibre[i] = best ? bestAlong : nearestAlong;
-    edge[i] = best ? Math.min(1, nearestDist / bestRadius) : 1;
+    // Boundary seam factor: peaks cleanly right where two neighboring muscles meet
+    const margin = best && Number.isFinite(secondScore)
+      ? Math.max(0, secondScore - bestScore)
+      : Math.max(0, secondNearestDist - nearestDist);
+    edge[i] = Math.max(0, 1 - margin / 0.014);
+    // Coverage 1 inside muscle territory, fading smoothly to 0 on face/hands/feet
+    const dUse = best ? bestDist : nearestDist;
+    const rUse = best ? bestRadius : (nearest?.radius || 0.05);
+    coverage[i] = Math.max(0, Math.min(1, 1 - (dUse - rUse * 0.95) / 0.045));
   }
-  return { ids, colors, fibre, edge };
+  return { ids, colors, fibre, edge, coverage };
 }
 
 function segmentHit(point, a, b) {

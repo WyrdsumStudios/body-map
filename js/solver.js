@@ -32,17 +32,21 @@ const ROM = {
   cervicalFlex: JOINTS.cervical.flexion,
   cervicalLat: JOINTS.cervical.lateralFlexion,
   cervicalRot: JOINTS.cervical.rotation,
+  headNod: { min: -25, max: 25 },
   hipFlex: JOINTS.hip.flexion,
   hipAbd: JOINTS.hip.abduction,
+  hipRot: { min: -30, max: 35 },
   knee: JOINTS.knee.flexion,
   ankle: JOINTS.ankle.dorsiflexion,
   toe: { min: -35, max: 40 },
   // Shoulder abduction is measured from the arms-down rest pose.
   shoulderAbd: { min: -75, max: 80 },
   shoulderFlex: JOINTS.shoulder.flexion,
+  shoulderRot: { min: -45, max: 55 },
   shoulderElev: JOINTS.scapula.elevation,
   shoulderRetract: JOINTS.scapula.retraction,
-  elbow: JOINTS.elbow.flexion,
+  elbow: { min: -12, max: 135 },
+  forearmSup: { min: -60, max: 60 },
   wrist: { min: -50, max: 60 },
 };
 
@@ -57,11 +61,18 @@ const GIVE = {
   lumbarLat: 7,
   lumbarRot: 7,
   shoulderElev: 10,
+  shoulderRetract: 10,
   shoulderFlex: 12,
   shoulderAbd: 10,
-  elbow: 14,
+  shoulderRot: 14,
+  elbow: 16,
+  forearmSup: 14,
+  wrist: 14,
+  hipAbd: 10,
+  hipRot: 12,
   cervicalFlex: 8,
   cervicalLat: 7,
+  headNod: 10,
 };
 
 function wrap(t) {
@@ -91,11 +102,14 @@ function weightFor(key) {
   if (name === "pelvisObliquity") return 0.002;
   if (name === "lumbarFlex") return 0.0042;
   if (name === "lumbarLat") return 0.0026;
-  if (name === "shoulderElev") return 0.0016;
-  if (name === "shoulderFlex") return 0.004;
-  if (name === "elbow") return 0.0045;
-  if (name === "cervicalFlex" || name === "cervicalLat") return 0.0024;
-  return 0.004;
+  if (name === "shoulderElev" || name === "shoulderRetract") return 0.0016;
+  if (name === "shoulderFlex" || name === "shoulderAbd") return 0.0026;
+  if (name === "shoulderRot") return 0.0018;
+  if (name === "elbow") return 0.0026;
+  if (name === "forearmSup" || name === "wrist") return 0.0018;
+  if (name === "hipRot") return 0.0025;
+  if (name === "cervicalFlex" || name === "cervicalLat" || name === "headNod") return 0.002;
+  return 0.0036;
 }
 
 export function standingPelvisY() {
@@ -151,12 +165,18 @@ export function gaitTarget(t) {
     lumbarLat: -w["pelvis.midline.obliquity"] * 0.35,
     lumbarRot: -w["pelvis.midline.rotation"] * 0.7,
     cervicalFlex: trunk.cervicalFlex,
-    "shoulderFlex.R": -hipR * 0.72 + trunk.shoulderFlex,
-    "shoulderFlex.L": -hipL * 0.72 + trunk.shoulderFlex,
-    "shoulderAbd.R": trunk.shoulderAbd,
-    "shoulderAbd.L": trunk.shoulderAbd,
-    "elbow.R": 18,
-    "elbow.L": 18,
+    cervicalRot: w["pelvis.midline.rotation"] * 0.32,
+    "shoulderFlex.R": -hipR * 0.74 + trunk.shoulderFlex,
+    "shoulderFlex.L": -hipL * 0.74 + trunk.shoulderFlex,
+    "shoulderAbd.R": trunk.shoulderAbd + 3.5 + Math.max(0, -hipR) * 0.08,
+    "shoulderAbd.L": trunk.shoulderAbd + 3.5 + Math.max(0, -hipL) * 0.08,
+    "shoulderRot.R": -hipR * 0.14,
+    "shoulderRot.L": -hipL * 0.14,
+    // Natural elbow follow-through: bends softly on forward arm swing, relaxes on back swing
+    "elbow.R": 12 + Math.max(0, -hipR) * 0.42 + Math.sin((t + 0.12) * Math.PI * 2) * 3.5,
+    "elbow.L": 12 + Math.max(0, -hipL) * 0.42 + Math.sin((t + 0.62) * Math.PI * 2) * 3.5,
+    "wrist.R": Math.sin((t + 0.2) * Math.PI * 2) * 4,
+    "wrist.L": Math.sin((t + 0.7) * Math.PI * 2) * 4,
     pelvisY: standingPelvisY(),
   });
   return pose;
@@ -493,6 +513,38 @@ function describe(pose, target, blame, tightness) {
     if (pose[elev] - target[elev] > 3.5) {
       add(elev, (name) => `${word} shoulder: sits higher. ${name} is pulling it up.`);
     }
+    const shFlex = `shoulderFlex.${side}`;
+    const shAbd = `shoulderAbd.${side}`;
+    const shRot = `shoulderRot.${side}`;
+    const elb = `elbow.${side}`;
+    const wr = `wrist.${side}`;
+    if (Math.abs((pose[shFlex] || 0) - (target[shFlex] || 0)) > 3.5) {
+      const dir = pose[shFlex] > target[shFlex] ? "forward" : "back";
+      add(shFlex, (name) => `${word} arm: pulled ${dir}. ${name} is shortening across the shoulder.`);
+    }
+    if (Math.abs((pose[shAbd] || 0) - (target[shAbd] || 0)) > 3.5) {
+      const dir = pose[shAbd] > target[shAbd] ? "outward" : "in toward the side";
+      add(shAbd, (name) => `${word} arm: pulled ${dir}. ${name} is holding the shoulder.`);
+    }
+    if (Math.abs((pose[shRot] || 0) - (target[shRot] || 0)) > 3.5) {
+      const dir = pose[shRot] > target[shRot] ? "outward" : "inward";
+      add(shRot, (name) => `${word} shoulder: rotates ${dir}. ${name} is twisting the upper arm.`);
+    }
+    if ((pose[elb] || 0) - (target[elb] || 0) > 3.5) {
+      add(elb, (name) => `${word} elbow: stays bent. ${name} is pulling the forearm up.`);
+    }
+    if ((target[elb] || 0) - (pose[elb] || 0) > 3.5) {
+      add(elb, (name) => `${word} elbow: held straighter. ${name} is pulling the back of the arm.`);
+    }
+    if (Math.abs((pose[wr] || 0) - (target[wr] || 0)) > 3.5) {
+      const dir = pose[wr] > target[wr] ? "flexed" : "extended";
+      add(wr, (name) => `${word} wrist: pulled ${dir}. ${name} is tightening across the forearm.`);
+    }
+  }
+  if (Math.abs((pose.headNod || 0) - (target.headNod || 0)) > 2.5 || Math.abs((pose.cervicalFlex || 0) - (target.cervicalFlex || 0)) > 3.0) {
+    const key = Math.abs((pose.headNod || 0) - (target.headNod || 0)) > 2.5 ? "headNod" : "cervicalFlex";
+    const dir = (pose[key] || 0) < (target[key] || 0) ? "back" : "forward";
+    add(key, (name) => `Neck: tilts ${dir}. ${name} is pulling at the base of the skull.`);
   }
   if (pose.pelvisTilt - target.pelvisTilt > 3.5) {
     add("pelvisTilt", (name) => `Pelvis: tips forward. ${name} is pulling the front of the spine.`);
@@ -513,6 +565,32 @@ function describe(pose, target, blame, tightness) {
     add("lumbarFlex", (name) => `Trunk: bends forward a little more. ${name} is pulling the belly.`);
   }
   return lines;
+}
+
+/**
+ * Gentle, organic breathing and micro-sway layered additively on top of the
+ * solved rest pose so the figure feels alive while preserving all muscle pulls.
+ */
+export function idlePose(basePose, seconds) {
+  if (!basePose) return basePose;
+  const breath = Math.sin(seconds * 1.35);
+  const breathLag = Math.sin(seconds * 1.35 - 0.55);
+  const sway = Math.sin(seconds * 0.68);
+  const pose = { ...basePose };
+  pose.lumbarFlex = (pose.lumbarFlex || 0) - breath * 0.65;
+  pose.cervicalFlex = (pose.cervicalFlex || 0) + breath * 0.42;
+  pose.headNod = (pose.headNod || 0) + breathLag * 0.45;
+  pose.pelvisObliquity = (pose.pelvisObliquity || 0) + sway * 0.35;
+  pose.lumbarLat = (pose.lumbarLat || 0) - sway * 0.3;
+  pose.pelvisRotation = (pose.pelvisRotation || 0) + Math.sin(seconds * 0.45) * 0.4;
+  pose.lumbarRot = (pose.lumbarRot || 0) - Math.sin(seconds * 0.45) * 0.3;
+  for (const side of ["R", "L"]) {
+    pose[`shoulderElev.${side}`] = (pose[`shoulderElev.${side}`] || 0) + breath * 0.85;
+    pose[`shoulderRetract.${side}`] = (pose[`shoulderRetract.${side}`] || 0) + breath * 0.6;
+    pose[`shoulderAbd.${side}`] = (pose[`shoulderAbd.${side}`] || 0) + breathLag * 0.55;
+    pose[`elbow.${side}`] = (pose[`elbow.${side}`] || 0) + breathLag * 0.7;
+  }
+  return pose;
 }
 
 export function easyStride() {
