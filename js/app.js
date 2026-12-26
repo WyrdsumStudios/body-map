@@ -1,11 +1,11 @@
 import { PLATES } from "./plates.js?v=13";
 import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } from "./muscles.js";
 import { limitedPose, walkPose } from "./model.js";
-import { createRecord, statesFromRecords } from "./records.js";
+import { clampStrength, createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=26";
-import { solveFrame, solveRest } from "./solver.js?v=26";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=26";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=27";
+import { solveFrame, solveRest } from "./solver.js?v=27";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=27";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -157,6 +157,8 @@ function restore() {
       .filter(Boolean)
       .map((item) => {
         const [muscleId, kind, intensity] = item.split(":");
+        // Weak marks may carry strength as a percentage: r-soleus:weak:35
+        if (kind === "weak") return createRecord({ muscleId, kind, intensity: 3, strength: intensity ? Number(intensity) / 100 : undefined });
         return createRecord({ muscleId, kind, intensity: intensity || 3 });
       });
     state.tightness = {};
@@ -741,8 +743,9 @@ function markStates() {
 
 function setMark(id, kind) {
   state.records = state.records.filter((record) => record.muscleId !== id);
-  if (kind === "stiff" || kind === "sore") {
+  if (kind === "stiff" || kind === "sore" || kind === "weak") {
     state.records.push(createRecord({ muscleId: id, kind, intensity: 3 }));
+    // A weak muscle is not tight: its tightness stays at 0 and strength takes over.
     state.tightness[id] = tightnessPreset(kind);
   } else {
     delete state.tightness[id];
@@ -753,10 +756,24 @@ function setMark(id, kind) {
   renderList();
   if (state.surface === "body") syncBody();
   else if (state.walk && state.view === "side") applyFrame();
+  if (state.surface !== "body") paintSelection();
 }
 
 function onDetailInput(event) {
   const slider = event.target;
+  if (slider.matches("[data-strength-slider]") && state.selected) {
+    const id = state.selected;
+    const record = state.records.find((item) => item.muscleId === id && item.kind === "weak");
+    if (!record) return;
+    record.strength = clampStrength(Number(slider.value) / 100);
+    const read = slider.parentElement ? slider.parentElement.querySelector("[data-strength-readout]") : null;
+    if (read) read.textContent = slider.value + "%";
+    persist();
+    if (state.surface === "body") syncBody();
+    else paintSelection();
+    renderNote();
+    return;
+  }
   if (!slider.matches("[data-tightness-slider]") || !state.selected) return;
   state.tightness[state.selected] = Number(slider.value) / 100;
   const read = slider.parentElement ? slider.parentElement.querySelector("[data-tight-readout]") : null;
@@ -856,6 +873,10 @@ function paintSelection() {
     path.classList.toggle("is-selected", Boolean(on));
     if (on) path.setAttribute("aria-current", "true");
     else path.removeAttribute("aria-current");
+    const kind = markStates()[resolvedId(path.getAttribute("data-id"))]?.kind;
+    path.classList.toggle("is-weak", kind === "weak");
+    path.classList.toggle("is-stiff", kind === "stiff");
+    path.classList.toggle("is-sore", kind === "sore");
   });
 }
 
@@ -871,13 +892,18 @@ function muscleDetailMarkup(muscle) {
     <div class="mark-row" role="group" aria-label="How this muscle feels">
       <button type="button" data-mark="stiff" aria-pressed="${mark && mark.kind === "stiff" ? "true" : "false"}">Stiff</button>
       <button type="button" data-mark="sore" aria-pressed="${mark && mark.kind === "sore" ? "true" : "false"}">Sore</button>
+      <button type="button" data-mark="weak" aria-pressed="${mark && mark.kind === "weak" ? "true" : "false"}">Weak</button>
       <button type="button" data-mark="clear" ${mark ? "" : "hidden"}>Clear</button>
     </div>
-    <label class="tightness">
+    ${mark && mark.kind === "weak" ? `<label class="tightness strength">
+      <span>Strength <b data-strength-readout>${Math.round(clampStrength(mark.strength) * 100)}%</b></span>
+      <input data-strength-slider type="range" min="0" max="100" step="1" value="${Math.round(clampStrength(mark.strength) * 100)}" aria-label="How strong this muscle is, 100% is normal">
+      <span class="quiet small slider-hint">100% is normal strength. Lower means weaker.</span>
+    </label>` : `<label class="tightness">
       <span>Tightness <b data-tight-readout>${pct}%</b></span>
       <input data-tightness-slider type="range" min="0" max="100" step="1" value="${pct}" aria-label="How tight this muscle is">
-    </label>
-    <p class="quiet small">Stiff sets 80% tightness and pulls even at rest. Sore guards against stretch during movement without forcing resting tightness.</p>
+    </label>`}
+    <p class="quiet small">Stiff sets 80% tightness and pulls even at rest. Sore guards against stretch during movement without forcing resting tightness. Weak means the muscle can't hold its share, so the joints drift the other way and other muscles compensate.</p>
   `;
 }
 
@@ -941,6 +967,7 @@ function renderList() {
       const m = marks[muscle.id];
       if (m?.kind === "stiff") button.classList.add("is-stiff");
       else if (m?.kind === "sore") button.classList.add("is-sore");
+      else if (m?.kind === "weak") button.classList.add("is-weak");
       button.dataset.id = muscle.id;
       button.innerHTML = `<span>${escapeHtml(muscle.name)}</span><span class="chip-side">${sideLabel(muscle.side).slice(0, 1)}</span>`;
       button.addEventListener("click", () => select(muscle.id));

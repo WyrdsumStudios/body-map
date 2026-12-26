@@ -189,6 +189,34 @@ h1 {
   border-color: #e08238;
   color: #7c3f10;
 }
+.mark-row button[data-mark="weak"][aria-pressed="true"] {
+  background: #dde6f6;
+  border-color: #4a78c2;
+  color: #24467e;
+}
+.tightness.strength input {
+  accent-color: #4a78c2;
+}
+.slider-hint {
+  display: block;
+}
+.muscle.plate-hit.is-weak {
+  fill: rgba(74, 120, 194, 0.38);
+  stroke: #4a78c2;
+  stroke-width: 2;
+}
+.muscle.plate-hit.is-stiff {
+  fill: rgba(200, 74, 91, 0.34);
+}
+.muscle.plate-hit.is-sore {
+  fill: rgba(224, 130, 56, 0.36);
+}
+.muscle.plate-hit.is-selected.is-weak,
+.muscle.plate-hit.is-selected.is-stiff,
+.muscle.plate-hit.is-selected.is-sore {
+  stroke: #12b8a8;
+  stroke-width: 3;
+}
 .mark-row button[aria-pressed="true"] {
   background: #f3ddd8;
   color: var(--ink);
@@ -649,7 +677,8 @@ h1 {
   margin: 8px 0;
 }
 .chip.is-stiff::before,
-.chip.is-sore::before {
+.chip.is-sore::before,
+.chip.is-weak::before {
   content: "";
   width: 7px;
   height: 7px;
@@ -662,4 +691,7 @@ h1 {
 }
 .chip.is-sore::before {
   background: #e08238;
+}
+.chip.is-weak::before {
+  background: #4a78c2;
 }
