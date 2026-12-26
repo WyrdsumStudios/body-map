@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=29";
+import { idlePose } from "./solver.js?v=30";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -254,7 +254,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=29");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=30");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -506,6 +506,7 @@ function render() {
   if (mesh) paintColors(pulse);
   if (mesh && displayPose) updateStrands(displayPose);
   updateArrows();
+  updateSparks(dt);
   renderer.render(scene, camera);
 }
 
@@ -1030,6 +1031,654 @@ function deformedMesh() {
   geom.setIndex(mesh.geometry.index);
   geom.computeVertexNormals();
   return new THREE.Mesh(geom);
+}
+
+
+// ---------------------------------------------------------------------------
+// Sore-muscle lightning sparks (Walk only).
+// Tiny jagged bolts float just off the skin of each muscle marked Sore, anchored
+// to the live skinned surface and pushed outward along the surface normal so a
+// clear gap stays between the body and the start of every bolt.
+// ---------------------------------------------------------------------------
+const SPARK_OUTER = new THREE.Color("#f9681a");
+const SPARK_MID = new THREE.Color("#ffbe3b");
+const SPARK_CORE = new THREE.Color("#fff6d6");
+const SPARK_GAP = 0.038; // metres from skin to bolt start (~3.8 cm)
+const SPARK_BOLTS = 3; // bolts per sore muscle
+const SPARK_SEGMENTS = 4;
+let sparkRoot = null;
+let sparkRegions = null;
+const sparkCache = new Map(); // muscle id -> anchor descriptors (bind-pose vertex picks)
+const sparkPool = new Map(); // muscle id -> bolt entries
+let sparkClock = 0;
+let sparkStats = { muscles: [], bolts: 0, visible: 0 };
+
+function sparkHash(text) {
+  let h = 2166136261;
+  for (const ch of text) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  return h >>> 0;
+}
+function sparkRand(seed) {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s ^= s << 13; s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5; s >>>= 0;
+    return s / 4294967296;
+  };
+}
+
+/** Group bind-pose vertices by muscle id, remembering each vertex's dominant bone. */
+function sparkRegionIndex() {
+  if (sparkRegions && sparkRegions.source === regionIds) return sparkRegions;
+  const byId = new Map();
+  const skinIndex = mesh.geometry.attributes.skinIndex;
+  const skinWeight = mesh.geometry.attributes.skinWeight;
+  for (let i = 0; i < regionIds.length; i += 1) {
+    const id = regionIds[i];
+    if (!id) continue;
+    if ((coverage[i] ?? 1) < 0.45) continue;
+    let list = byId.get(id);
+    if (!list) byId.set(id, (list = []));
+    list.push(i);
+  }
+  sparkRegions = { source: regionIds, byId, skinIndex, skinWeight };
+  sparkCache.clear();
+  return sparkRegions;
+}
+
+/**
+ * Pick SPARK_BOLTS anchor vertices spread along the muscle, each near the
+ * middle of its slice and on the outward-facing skin.
+ */
+const _pickPos = new THREE.Vector3();
+const _pickNrm = new THREE.Vector3();
+const _toCam = new THREE.Vector3();
+
+/**
+ * Pick SPARK_BOLTS anchor vertices spread along the muscle. Chosen per frame
+ * from the live posed surface: each bolt sits on the part of its slice that
+ * lies on the visible outline (surface normal roughly side-on to the camera),
+ * so pushing it out along the normal moves it into open background beside the
+ * body instead of floating in front of the skin where it would overlap.
+ */
+function sparkAnchorsFor(id) {
+  const index = sparkRegionIndex();
+  const list = index.byId.get(id) || [];
+  const anchors = [];
+  if (!list.length) return anchors;
+  const pos = mesh.geometry.attributes.position;
+  const nrm = mesh.geometry.attributes.normal;
+  let fMin = Infinity;
+  let fMax = -Infinity;
+  for (const i of list) {
+    fMin = Math.min(fMin, fibre[i] || 0);
+    fMax = Math.max(fMax, fibre[i] || 0);
+  }
+  const span = Math.max(1e-5, fMax - fMin);
+  const stride = Math.max(1, Math.floor(list.length / 260));
+  for (let b = 0; b < SPARK_BOLTS; b += 1) {
+    const lo = fMin + span * (0.16 + 0.68 * (b / SPARK_BOLTS));
+    const hi = fMin + span * (0.16 + 0.68 * ((b + 1) / SPARK_BOLTS));
+    const mid = (lo + hi) / 2;
+    let best = -1;
+    let bestScore = -Infinity;
+    for (let li = 0; li < list.length; li += stride) {
+      const i = list[li];
+      const f = fibre[i] || 0;
+      if (f < lo || f > hi) continue;
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const rl = Math.hypot(x, z) || 1;
+      const outward = (nrm.getX(i) * x + nrm.getZ(i) * z) / rl;
+      sparkSurface({ vertex: i }, _pickPos, _pickNrm);
+      _toCam.copy(camera.position).sub(_pickPos).normalize();
+      const facing = _pickNrm.dot(_toCam); // 1 = toward camera, 0 = outline, <0 = far side
+      let score = -(Math.abs(f - mid) / span) * 1.6 - (edge[i] || 0) * 0.5 + outward * 0.5;
+      score -= Math.abs(facing) * 3.2;
+      if (facing < -0.12) score -= 2.5; // far side would be hidden behind the body
+      if (x * nrm.getX(i) < -0.002) score -= 2.0; // inner faces between the limbs
+      if (score > bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+    if (best < 0) best = list[Math.floor(((b + 0.5) / SPARK_BOLTS) * list.length)];
+    anchors.push({ vertex: best, slot: b, lo, hi });
+  }
+  return anchors;
+}
+
+const _sp = new THREE.Vector3();
+const _sn = new THREE.Vector3();
+const _sq = new THREE.Vector3();
+
+/** Live skinned world position + outward normal of a bind-pose vertex. */
+function sparkSurface(anchor, outPos, outNormal) {
+  const geo = mesh.geometry;
+  const v = anchor.vertex;
+  const px = geo.attributes.position.getX(v);
+  const py = geo.attributes.position.getY(v);
+  const pz = geo.attributes.position.getZ(v);
+  _sp.set(px, py, pz);
+  mesh.applyBoneTransform(v, _sp);
+  outPos.copy(_sp);
+  mesh.localToWorld(outPos);
+  // Normal: skin the vertex and a point nudged along its normal, then difference.
+  const nx = geo.attributes.normal.getX(v);
+  const ny = geo.attributes.normal.getY(v);
+  const nz = geo.attributes.normal.getZ(v);
+  _sn.set(px + nx * 0.01, py + ny * 0.01, pz + nz * 0.01);
+  mesh.applyBoneTransform(v, _sn);
+  _sq.copy(_sn);
+  mesh.localToWorld(_sq);
+  outNormal.copy(_sq).sub(outPos);
+  if (outNormal.lengthSq() < 1e-10) outNormal.set(nx, ny, nz).transformDirection(mesh.matrixWorld);
+  outNormal.normalize();
+}
+
+function makeBoltGeometry() {
+  // Two crossed ribbons (plus-shaped cross-section) so the bolt keeps visible
+  // thickness from any camera angle. SPARK_SEGMENTS segments -> SEGMENTS+1 rows.
+  const rows = SPARK_SEGMENTS + 1;
+  const verts = rows * 4;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
+  geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
+  const idx = [];
+  for (let r = 0; r < rows - 1; r += 1) {
+    for (let strip = 0; strip < 2; strip += 1) {
+      const a = r * 4 + strip * 2;
+      const b = a + 1;
+      const c = a + 4;
+      const d = a + 5;
+      idx.push(a, b, d, a, d, c);
+    }
+  }
+  geometry.setIndex(idx);
+  return geometry;
+}
+
+function makeBolt(id, slot) {
+  const group = new THREE.Group();
+  const glowMat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.NormalBlending,
+    toneMapped: false,
+  });
+  const glow = new THREE.Mesh(makeBoltGeometry(), glowMat);
+  glow.renderOrder = 5;
+  glow.frustumCulled = false;
+  const coreMat = glowMat.clone();
+  const core = new THREE.Mesh(makeBoltGeometry(), coreMat);
+  core.renderOrder = 6;
+  core.frustumCulled = false;
+  group.add(glow, core);
+  group.visible = false;
+  sparkRoot.add(group);
+  const rand = sparkRand(sparkHash(id) + slot * 7919);
+  return {
+    id,
+    slot,
+    group,
+    glow,
+    core,
+    phase: rand(),
+    period: 0.85 + rand() * 0.4,
+    tilt: (rand() - 0.5) * 0.9,
+    roll: rand() * Math.PI * 2,
+    shapeSeed: Math.floor(rand() * 1e9),
+    length: 0.044 + rand() * 0.014, // 4.4 - 5.8 cm
+    lastShape: -1,
+  };
+}
+
+/**
+ * Jagged bolt polyline in a local frame: +Y runs outward along the surface
+ * normal, X/Z span the surface. Returns SEGMENTS+1 points.
+ */
+function boltPoints(entry, shapeStep, length) {
+  // Classic lightning silhouette: sharp alternating kinks across the bolt,
+  // drawn in the local XY plane (X = camera-facing lateral axis).
+  const rand = sparkRand(entry.shapeSeed + shapeStep * 104729);
+  const kinks = [
+    [0, 0],
+    [1, 0.27],
+    [-0.75, 0.5],
+    [0.85, 0.73],
+    [-0.15, 1],
+  ];
+  const amp = length * (0.2 + rand() * 0.06);
+  const flip = entry.slot % 2 === 0 ? 1 : -1;
+  return kinks.map(([k, u], i) => {
+    const jitter = i === 0 ? 0 : (rand() - 0.5) * 0.25;
+    return new THREE.Vector3((k * flip + jitter) * amp, u * length, 0);
+  });
+}
+
+const _bt = new THREE.Vector3();
+const _bs1 = new THREE.Vector3();
+const _bs2 = new THREE.Vector3();
+const _brow = new THREE.Vector3();
+
+function writeBolt(meshObj, pts, frameX, frameZ, width, colours) {
+  const position = meshObj.geometry.attributes.position;
+  const color = meshObj.geometry.attributes.color;
+  const rows = pts.length;
+  for (let r = 0; r < rows; r += 1) {
+    const prev = pts[Math.max(0, r - 1)];
+    const next = pts[Math.min(rows - 1, r + 1)];
+    _bt.copy(next).sub(prev).normalize();
+    _bs1.crossVectors(_bt, frameZ);
+    if (_bs1.lengthSq() < 1e-8) _bs1.copy(frameX);
+    _bs1.normalize();
+    _bs2.crossVectors(_bt, _bs1).normalize();
+    const u = r / (rows - 1);
+    const w = width * (1 - 0.55 * u); // taper toward the tip
+    const c = colours(u);
+    for (let s = 0; s < 2; s += 1) {
+      const side = s === 0 ? _bs1 : _bs2;
+      for (let e = 0; e < 2; e += 1) {
+        const sign = e === 0 ? -1 : 1;
+        _brow.copy(pts[r]).addScaledVector(side, sign * w);
+        const vi = r * 4 + s * 2 + e;
+        position.setXYZ(vi, _brow.x, _brow.y, _brow.z);
+        color.setXYZ(vi, c.r, c.g, c.b);
+      }
+    }
+  }
+  position.needsUpdate = true;
+  color.needsUpdate = true;
+  meshObj.geometry.computeBoundingSphere();
+}
+
+const _glowColour = new THREE.Color();
+function glowColours(u) {
+  return _glowColour.copy(SPARK_OUTER).lerp(SPARK_MID, 0.35 + 0.4 * (1 - u));
+}
+const _coreColour = new THREE.Color();
+function coreColours(u) {
+  return _coreColour.copy(SPARK_MID).lerp(SPARK_CORE, 0.55 + 0.35 * (1 - u));
+}
+
+function soreSparkIds() {
+  if (!look.walking || !mesh) return [];
+  const ids = [];
+  for (const [id, mark] of Object.entries(look.marks || {})) {
+    if (mark && mark.kind === "sore") ids.push(id);
+  }
+  return ids.sort();
+}
+
+const _anchorPos = new THREE.Vector3();
+const _anchorNrm = new THREE.Vector3();
+const _frameX = new THREE.Vector3();
+const _frameZ = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
+const _worldPts = [];
+
+
+// Skinned body vertices for this frame, used to keep every bolt clear of the skin
+// (for example a bolt behind the calf must also stay clear of a heel that sticks out).
+let sparkBody = null;
+const _cb = new THREE.Vector3();
+function cacheSparkBody() {
+  const geo = mesh.geometry;
+  const count = geo.attributes.position.count;
+  if (!sparkBody || sparkBody.length !== count * 3) sparkBody = new Float32Array(count * 3);
+  for (let i = 0; i < count; i += 1) {
+    _cb.set(geo.attributes.position.getX(i), geo.attributes.position.getY(i), geo.attributes.position.getZ(i));
+    mesh.applyBoneTransform(i, _cb);
+    mesh.localToWorld(_cb);
+    sparkBody[i * 3] = _cb.x;
+    sparkBody[i * 3 + 1] = _cb.y;
+    sparkBody[i * 3 + 2] = _cb.z;
+  }
+}
+function sparkClearance(points) {
+  let best = Infinity;
+  if (!sparkBody) return best;
+  for (const p of points) {
+    for (let o = 0; o < sparkBody.length; o += 3) {
+      const dx = sparkBody[o] - p.x;
+      const dy = sparkBody[o + 1] - p.y;
+      const dz = sparkBody[o + 2] - p.z;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d < best) best = d;
+    }
+  }
+  return Math.sqrt(best);
+}
+
+
+// Screen-space occupancy of the body this frame, so a bolt that would be drawn
+// on top of the skin (in front of it) can be moved to another spot on its muscle.
+const SPARK_CELL = 0.012;
+let sparkScreen = new Map();
+const _pj = new THREE.Vector3();
+function cacheSparkScreen() {
+  sparkScreen = new Map();
+  if (!sparkBody) return;
+  for (let o = 0; o < sparkBody.length; o += 3) {
+    _pj.set(sparkBody[o], sparkBody[o + 1], sparkBody[o + 2]).project(camera);
+    const key = Math.floor(_pj.x / SPARK_CELL) + "," + Math.floor(_pj.y / SPARK_CELL);
+    const prev = sparkScreen.get(key);
+    if (prev === undefined || _pj.z < prev) sparkScreen.set(key, _pj.z);
+  }
+}
+/** How many bolt points land on top of the body (in front of the skin) on screen. */
+function sparkScreenOverlap(points) {
+  let hits = 0;
+  for (const p of points) {
+    _pj.copy(p).project(camera);
+    const cx = Math.floor(_pj.x / SPARK_CELL);
+    const cy = Math.floor(_pj.y / SPARK_CELL);
+    let front = Infinity;
+    let covered = false;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const z = sparkScreen.get((cx + dx) + "," + (cy + dy));
+        if (z !== undefined) {
+          covered = true;
+          front = Math.min(front, z);
+        }
+      }
+    }
+    if (covered && _pj.z < front - 0.0004) hits += 1;
+  }
+  return hits;
+}
+
+
+/** Try other vertices in the anchor's slice; return the placement with the least screen overlap. */
+function sparkAlternateAnchor(id, anchor, bolt, pop, strain, shapeStep) {
+  const index = sparkRegionIndex();
+  const list = index.byId.get(id) || [];
+  if (!list.length || anchor.lo === undefined) return null;
+  const pos = mesh.geometry.attributes.position;
+  const stride = Math.max(1, Math.floor(list.length / 260));
+  const length = bolt.length * (0.92 + 0.08 * pop) * (strain ? 1.08 : 1);
+  const local = boltPoints(bolt, shapeStep, length);
+  let best = null;
+  const p = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  for (let li = 0; li < list.length; li += stride) {
+    const i = list[li];
+    const f = fibre[i] || 0;
+    if (i === anchor.vertex) continue;
+    const inSlice = f >= anchor.lo && f <= anchor.hi;
+    const x = pos.getX(i);
+    if (x * mesh.geometry.attributes.normal.getX(i) < -0.002) continue;
+    sparkSurface({ vertex: i }, p, n);
+    _toCam.copy(camera.position).sub(p).normalize();
+    if (n.dot(_toCam) < -0.12) continue;
+    const q = new THREE.Quaternion().setFromUnitVectors(_up, n);
+    const fx = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+    const tiltDir = fx.clone().applyAxisAngle(n, bolt.roll);
+    const dir = n.clone().addScaledVector(tiltDir, 0.18 + Math.abs(bolt.tilt) * 0.25).normalize();
+    let gap = SPARK_GAP + 0.005 * pop + (strain ? 0.003 : 0);
+    let start = p.clone().addScaledVector(n, gap);
+    const view = camera.position.clone().sub(start).normalize();
+    let lateral = new THREE.Vector3().crossVectors(dir, view);
+    if (lateral.lengthSq() < 0.04) lateral.crossVectors(dir, Math.abs(dir.y) < 0.9 ? _up : fx);
+    lateral.normalize();
+    const pts = local.map((lp) => start.clone().addScaledVector(dir, lp.y).addScaledVector(lateral, lp.x));
+    let clearance = sparkClearance(pts);
+    for (let tries = 0; tries < 4 && clearance < 0.024; tries += 1) {
+      gap += Math.min(0.02, 0.024 - clearance + 0.002);
+      start = p.clone().addScaledVector(n, gap);
+      pts.forEach((w, pi) => w.copy(start).addScaledVector(dir, local[pi].y).addScaledVector(lateral, local[pi].x));
+      clearance = sparkClearance(pts);
+    }
+    const overlap = sparkScreenOverlap(pts);
+    const facing = Math.abs(n.dot(_toCam));
+    const score = overlap * 10 + facing + (inSlice ? 0 : 1.5);
+    if (!best || score < best.score) {
+      best = { score, overlap, anchor: { ...anchor, vertex: i }, dir, lateral, gap, start, pts, clearance };
+      if (overlap === 0 && facing < 0.25) break;
+    }
+  }
+  return best && best.overlap === 0 ? best : null;
+}
+
+
+let sparkBodyCentre = null;
+function cacheSparkBodyCentre() {
+  if (!sparkBody) return;
+  let x = 0;
+  let y = 0;
+  let n = 0;
+  for (let o = 0; o < sparkBody.length; o += 3) {
+    _pj.set(sparkBody[o], sparkBody[o + 1], sparkBody[o + 2]).project(camera);
+    x += _pj.x;
+    y += _pj.y;
+    n += 1;
+  }
+  sparkBodyCentre = n ? { x: x / n, y: y / n } : null;
+}
+
+function updateSparks(dt) {
+  if (!mesh || !scene) return;
+  if (!sparkRoot) {
+    sparkRoot = new THREE.Group();
+    sparkRoot.name = "sore-sparks";
+    scene.add(sparkRoot);
+  }
+  const ids = soreSparkIds();
+  const active = new Set(ids);
+  for (const [id, bolts] of sparkPool) {
+    if (!active.has(id)) for (const bolt of bolts) bolt.group.visible = false;
+  }
+  sparkStats = { muscles: [], bolts: 0, visible: 0 };
+  if (!ids.length) {
+    sparkRoot.visible = false;
+    return;
+  }
+  sparkRoot.visible = true;
+  mesh.skeleton.update();
+  mesh.updateMatrixWorld(true);
+  cacheSparkBody();
+  cacheSparkScreen();
+  cacheSparkBodyCentre();
+
+  const reduced = Boolean(look.reducedMotion);
+  const animating = Boolean(look.playing) && !reduced;
+  if (animating) sparkClock += dt;
+  // Frozen / paused walk frames (and reduced motion) show one crisp, steady pose.
+  const still = !animating;
+
+  for (const id of ids) {
+    let bolts = sparkPool.get(id);
+    if (!bolts) {
+      bolts = [];
+      for (let s = 0; s < SPARK_BOLTS; s += 1) bolts.push(makeBolt(id, s));
+      sparkPool.set(id, bolts);
+    }
+    const anchors = sparkAnchorsFor(id);
+    const strain = look.glow?.[id] ? 1 : 0;
+    const muscleInfo = { id, strain: Boolean(strain), bolts: [] };
+    anchors.forEach((picked, s) => {
+      let anchor = picked;
+      const bolt = bolts[s];
+      if (!bolt) return;
+      sparkSurface(anchor, _anchorPos, _anchorNrm);
+
+      // Burst timing: each bolt pops, holds, and fades on its own staggered clock.
+      let alpha;
+      let pop;
+      let shapeStep;
+      if (still) {
+        alpha = [0.95, 0.8, 0.9][s % 3];
+        pop = 0.25;
+        shapeStep = 0;
+      } else {
+        const period = bolt.period * (strain ? 0.72 : 1);
+        const t = (sparkClock / period + bolt.phase) % 1;
+        if (t < 0.08) alpha = t / 0.08;
+        else if (t < 0.34) alpha = 1;
+        else if (t < 0.56) alpha = 1 - (t - 0.34) / 0.22;
+        else alpha = 0;
+        alpha = alpha * alpha * (3 - 2 * alpha);
+        pop = Math.min(1, t / 0.3);
+        shapeStep = Math.floor(sparkClock / period + bolt.phase) + s;
+        if (strain) alpha = Math.min(1, alpha * 1.15 + (alpha > 0 ? 0.05 : 0));
+      }
+      if (alpha <= 0.01) {
+        bolt.group.visible = false;
+        muscleInfo.bolts.push({ slot: s, alpha: 0 });
+        return;
+      }
+
+      // Bolt axis: outward normal, tilted slightly so it angles away from the skin.
+      _quat.setFromUnitVectors(_up, _anchorNrm);
+      _frameX.set(1, 0, 0).applyQuaternion(_quat);
+      const tiltDir = _frameX.clone().applyAxisAngle(_anchorNrm, bolt.roll);
+      let dir = _anchorNrm.clone().addScaledVector(tiltDir, 0.18 + Math.abs(bolt.tilt) * 0.25).normalize();
+
+      let gap = SPARK_GAP + 0.005 * pop + (strain ? 0.003 : 0);
+      let start = _anchorPos.clone().addScaledVector(_anchorNrm, gap);
+      const length = bolt.length * (0.92 + 0.08 * pop) * (strain ? 1.08 : 1);
+      const local = boltPoints(bolt, shapeStep, length);
+      // Zig-zag plane faces the camera so the lightning silhouette always reads.
+      const view = camera.position.clone().sub(start).normalize();
+      let lateral = new THREE.Vector3().crossVectors(dir, view);
+      if (lateral.lengthSq() < 0.04) lateral.crossVectors(dir, Math.abs(dir.y) < 0.9 ? _up : _frameX);
+      lateral.normalize();
+      _worldPts.length = 0;
+      for (const p of local) {
+        _worldPts.push(start.clone().addScaledVector(dir, p.y).addScaledVector(lateral, p.x));
+      }
+      // Clearance: if any part of the bolt comes within ~2.4 cm of any skin
+      // (another limb, the heel, the other leg), slide it further out along the normal.
+      let clearance = sparkClearance(_worldPts);
+      for (let tries = 0; tries < 4 && clearance < 0.024; tries += 1) {
+        const push = Math.min(0.02, 0.024 - clearance + 0.002);
+        gap += push;
+        start = _anchorPos.clone().addScaledVector(_anchorNrm, gap);
+        for (let pi = 0; pi < local.length; pi += 1) {
+          _worldPts[pi].copy(start).addScaledVector(dir, local[pi].y).addScaledVector(lateral, local[pi].x);
+        }
+        clearance = sparkClearance(_worldPts);
+      }
+      let overlap = sparkScreenOverlap(_worldPts);
+      if (overlap > 0) {
+        // Drawn over the skin from this camera: look for another spot in the same
+        // slice of this muscle where the bolt floats in open space.
+        const alt = sparkAlternateAnchor(id, anchor, bolt, pop, strain, shapeStep);
+        if (alt) {
+          anchor = alt.anchor;
+          sparkSurface(anchor, _anchorPos, _anchorNrm);
+          dir = alt.dir;
+          lateral = alt.lateral;
+          gap = alt.gap;
+          start = alt.start;
+          _worldPts.length = 0;
+          for (const p of alt.pts) _worldPts.push(p);
+          clearance = alt.clearance;
+          overlap = alt.overlap;
+        }
+      }
+      if (overlap > 0 && sparkBodyCentre) {
+        // Still drawn over the skin (for example the legs overlap in side view at
+        // heel strike): slide the bolt sideways on screen, away from the body
+        // centre, until it floats in open space, never letting it near the skin.
+        const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+        const upv = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+        const here = start.clone().project(camera);
+        let sx = here.x - sparkBodyCentre.x;
+        let sy = here.y - sparkBodyCentre.y;
+        const sl = Math.hypot(sx, sy) || 1;
+        sx /= sl;
+        sy /= sl;
+        const shift = right.clone().multiplyScalar(sx).addScaledVector(upv, sy).normalize();
+        const base = _worldPts.map((p) => p.clone());
+        for (let step = 1; step <= 14 && overlap > 0; step += 1) {
+          const moved = base.map((p) => p.clone().addScaledVector(shift, step * 0.008));
+          const clear = sparkClearance(moved);
+          if (clear < 0.024) continue;
+          const ov = sparkScreenOverlap(moved);
+          if (ov < overlap) {
+            overlap = ov;
+            clearance = clear;
+            _worldPts.length = 0;
+            for (const p of moved) _worldPts.push(p);
+            start = start.clone();
+          }
+        }
+      }
+      const depth = new THREE.Vector3().crossVectors(lateral, dir).normalize();
+      const glowWidth = 0.0046 * (strain ? 1.15 : 1);
+      writeBolt(bolt.glow, _worldPts, lateral, depth, glowWidth, glowColours);
+      writeBolt(bolt.core, _worldPts, lateral, depth, glowWidth * 0.45, coreColours);
+      if (overlap > 0) {
+        // No open space found beside the body from this camera: skip this bolt
+        // rather than draw it on top of the skin.
+        bolt.group.visible = false;
+        muscleInfo.bolts.push({ slot: s, alpha: 0, overlap });
+        return;
+      }
+      bolt.glow.material.opacity = 0.92 * alpha;
+      bolt.core.material.opacity = alpha;
+      bolt.group.visible = true;
+      sparkStats.bolts += 1;
+      sparkStats.visible += 1;
+      muscleInfo.bolts.push({
+        slot: s,
+        alpha: Number(alpha.toFixed(3)),
+        skin: _anchorPos.toArray().map((v) => Number(v.toFixed(4))),
+        vertex: anchor.vertex,
+        region: regionIds[anchor.vertex],
+        pts: _worldPts.map((p) => p.toArray().map((v) => Number(v.toFixed(4)))),
+        start: start.toArray().map((v) => Number(v.toFixed(4))),
+        normal: _anchorNrm.toArray().map((v) => Number(v.toFixed(4))),
+        gap: Number(gap.toFixed(4)),
+        clearance: Number(clearance.toFixed(4)),
+        overlap,
+        length: Number(length.toFixed(4)),
+      });
+    });
+    sparkStats.muscles.push(muscleInfo);
+  }
+}
+
+/** Debug/verification hook: current spark placement. */
+export function soreSparkDebug() {
+  if (!mesh || !sparkBody) return null;
+  const body = [];
+  for (let o = 0; o < sparkBody.length; o += 9) {
+    _cb.set(sparkBody[o], sparkBody[o + 1], sparkBody[o + 2]).project(camera);
+    body.push([Number(_cb.x.toFixed(3)), Number(_cb.y.toFixed(3)), Number(_cb.z.toFixed(4))]);
+  }
+  const bolts = [];
+  for (const m of sparkStats.muscles) for (const b of m.bolts) {
+    if (!b.pts) continue;
+    bolts.push({ id: m.id, slot: b.slot, region: b.region, pts: b.pts.map((q) => { _cb.fromArray(q).project(camera); return [Number(_cb.x.toFixed(3)), Number(_cb.y.toFixed(3)), Number(_cb.z.toFixed(4))]; }) });
+  }
+  return { body, bolts };
+}
+
+export function soreSparkScene() {
+  const out = [];
+  scene.traverse((o) => {
+    if (!o.isMesh || o === mesh) return;
+    const wp = new THREE.Vector3();
+    if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+    o.localToWorld(wp.copy(o.geometry.boundingSphere.center));
+    const pr = wp.clone().project(camera);
+    out.push({ name: o.parent?.name || "", visible: o.visible && o.parent?.visible && (o.parent?.parent?.visible ?? true), opacity: o.material?.opacity, world: wp.toArray().map((v) => +v.toFixed(4)), ndc: [+pr.x.toFixed(3), +pr.y.toFixed(3)] });
+  });
+  const canvas = renderer.domElement.getBoundingClientRect();
+  const frame = document.getElementById("figure-frame").getBoundingClientRect();
+  return { out, canvas: { x: canvas.x, y: canvas.y, w: canvas.width, h: canvas.height }, frame: { x: frame.x, y: frame.y, w: frame.width, h: frame.height }, cam: camera.position.toArray() };
+}
+
+export function soreSparkStats() {
+  return sparkStats;
 }
 
 function quatMul(a, b) {
