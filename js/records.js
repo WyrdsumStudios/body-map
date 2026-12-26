@@ -13,20 +13,31 @@ export const RECORD_VERSION = 1;
  * @property {string} id
  * @property {string} date   YYYY-MM-DD, local calendar day
  * @property {string} muscleId
- * @property {"stiff"|"sore"} kind
+ * @property {"stiff"|"sore"|"weak"} kind
+ * @property {number} [strength]  Weak only: 0..1, 1 = normal strength (default 0.35)
  * @property {0|1|2|3} intensity
  * @property {string} note
  */
 
 export function createRecord(partial = {}) {
-  return {
+  const record = {
     id: partial.id || "",
     date: partial.date || "",
     muscleId: partial.muscleId || "",
-    kind: partial.kind === "sore" ? "sore" : "stiff",
+    kind: partial.kind === "sore" || partial.kind === "weak" ? partial.kind : "stiff",
     intensity: clampIntensity(partial.intensity),
     note: partial.note || "",
   };
+  if (record.kind === "weak") record.strength = clampStrength(partial.strength);
+  return record;
+}
+
+/** Strength of a Weak muscle, 0..1. Defaults to 35% when Weak is first tapped. */
+export function clampStrength(value) {
+  if (value == null || value === "") return 0.35;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0.35;
+  return Math.max(0, Math.min(1, number));
 }
 
 export function clampIntensity(value) {
@@ -44,6 +55,7 @@ export function statesFromRecords(records) {
       kind: record.kind,
       intensity: clampIntensity(record.intensity),
     };
+    if (record.kind === "weak") states[record.muscleId].strength = clampStrength(record.strength);
   }
   return states;
 }

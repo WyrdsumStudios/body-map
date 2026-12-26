@@ -13,13 +13,15 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=26";
+import { idlePose } from "./solver.js?v=27";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
 const STIFF_COLOR = new THREE.Color("#c84a5b");
 const SORE_COLOR = new THREE.Color("#e88c44");
 const SORE_GLOW = new THREE.Color("#ffb660");
+// Weak: a cool slate blue / indigo, distinct from Stiff crimson, Sore amber, and selected teal.
+const WEAK_COLOR = new THREE.Color("#4a78c2");
 const WORK_GLOW = new THREE.Color("#f29d8d");
 const FLOOR = 0.012;
 // Selection highlight: a luminous teal that no muscle pastel, Stiff crimson,
@@ -234,7 +236,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=26");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=27");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -728,12 +730,21 @@ function updateSelectionHalo() {
   }
 }
 
+/** 0 (normal strength) .. 1 (very weak) for a Weak mark. */
+function weaknessLevel(mark) {
+  if (!mark || mark.kind !== "weak") return 0;
+  const raw = Number(mark.strength);
+  const strength = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.35;
+  return 1 - strength;
+}
+
 function paintColors(pulse) {
   const colors = mesh.geometry.attributes.color;
   const muscles = look.layer === "muscles";
   // Base body normally draws a plain skin material. While a muscle is picked,
   // switch it to vertex colours so that muscle can light up on the skin too.
-  const useVertex = muscles || Boolean(look.selected);
+  const anyMarked = Object.values(look.marks || {}).some((mark) => mark && mark.kind);
+  const useVertex = muscles || Boolean(look.selected) || anyMarked;
   if (mesh.material.vertexColors !== useVertex) {
     mesh.material = skinMaterial(useVertex);
   }
@@ -744,25 +755,32 @@ function paintColors(pulse) {
     const id = regionIds[i];
     let color = muscles ? CREAM : BASE_SKIN;
     const selected = Boolean(id) && isSelectedRegion(id);
-    if (!muscles && selected) {
+    if (!muscles && id && !selected && look.marks?.[id]?.kind === "weak") {
+      const weakness = weaknessLevel(look.marks[id]);
+      const cov = coverage[i] ?? 1;
+      color = BASE_SKIN.clone().lerp(WEAK_COLOR, (0.42 + 0.4 * weakness) * Math.max(cov, 0.55));
+    } else if (!muscles && selected) {
       const mark = look.marks?.[id];
       const tight = Number(look.tightness?.[id]) || 0;
       const isSore = mark?.kind === "sore";
-      const isStiff = mark?.kind === "stiff" || (!isSore && tight > 0.05);
+      const isWeak = mark?.kind === "weak";
+      const isStiff = mark?.kind === "stiff" || (!isSore && !isWeak && tight > 0.05);
       let stateColor = null;
       if (isSore) stateColor = BASE_SKIN.clone().lerp(SORE_COLOR, 0.7);
+      else if (isWeak) stateColor = BASE_SKIN.clone().lerp(WEAK_COLOR, 0.5 + 0.35 * weaknessLevel(mark));
       else if (isStiff) stateColor = BASE_SKIN.clone().lerp(STIFF_COLOR, Math.min(0.8, 0.4 + tight * 0.4));
-      color = baseSelectionColor(i, selectPulse, isSore || isStiff, stateColor);
+      color = baseSelectionColor(i, selectPulse, isSore || isStiff || isWeak, stateColor);
     } else if (muscles && id) {
       const cov = coverage[i] ?? 1;
       const tight = Number(look.tightness?.[id]) || 0;
       const mark = look.marks?.[id];
       const isSore = mark?.kind === "sore";
-      const isStiff = mark?.kind === "stiff" || (!isSore && tight > 0.05);
+      const isWeak = mark?.kind === "weak";
+      const isStiff = mark?.kind === "stiff" || (!isSore && !isWeak && tight > 0.05);
       const guardLoad = guarding[id] || 0;
       const liveTension = tensions[id] || 0;
       const workLoad = look.walking ? (activity[id] || 0) : 0;
-      const hasHighlight = isSore || isStiff || selected || workLoad > 0.16 || guardLoad > 0.05;
+      const hasHighlight = isSore || isStiff || isWeak || selected || workLoad > 0.16 || guardLoad > 0.05;
 
       if (cov > 0.02 || hasHighlight) {
         const reg = regionColor(id, edge[i] || 0, fibre[i] || 0);
@@ -773,6 +791,10 @@ function paintColors(pulse) {
           const guardBoost = Math.min(0.75, guardLoad * (0.52 + 0.25 * pulse));
           if (guardBoost > 0.02) reg.lerp(SORE_GLOW, guardBoost);
           if (tight > 0.05) reg.lerp(STIFF_COLOR, Math.min(0.35, tight * 0.35));
+        } else if (isWeak) {
+          // Cool slate blue for Weak, deeper as strength drops
+          const weakMix = Math.min(0.86, 0.46 + 0.38 * weaknessLevel(mark));
+          reg.lerp(WEAK_COLOR, weakMix);
         } else if (isStiff) {
           // Deep crimson/rose for Stiff, pulsing brighter at peak tension
           const stiffMix = Math.min(0.84, 0.34 + tight * 0.38 + liveTension * (0.14 + 0.14 * pulse));
@@ -784,7 +806,7 @@ function paintColors(pulse) {
         }
         const blend = Math.max(cov, hasHighlight ? Math.min(1, cov + 0.38) : 0);
         color = CREAM.clone().lerp(reg, blend);
-        if (selected) color = muscleSelectionColor(color, i, selectPulse, isSore || isStiff);
+        if (selected) color = muscleSelectionColor(color, i, selectPulse, isSore || isStiff || isWeak);
       }
     }
     if (look.selected && selectionHalo && selectionHalo[i]) {
@@ -850,7 +872,7 @@ function updateArrows() {
     dir.normalize();
     const origin = new THREE.Vector3(...bone.pos);
     const length = Math.min(0.22, 0.05 + entry.size * 1.6);
-    const arrowColor = entry.mode === "sore" ? 0xd97b34 : 0xb74b5a;
+    const arrowColor = entry.mode === "sore" ? 0xd97b34 : entry.mode === "weak" ? 0x4a78c2 : 0xb74b5a;
     const arrow = new THREE.ArrowHelper(dir, origin, length, arrowColor, 0.04, 0.025);
     scene.add(arrow);
     arrows.push(arrow);

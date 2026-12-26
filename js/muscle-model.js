@@ -80,6 +80,31 @@ export function guardingForce(spec, length, rest, soreLevel) {
   return spec.stiffness * 24 * rest * stretch * (stretch + 0.065) * soreLevel;
 }
 
+/** Default strength (0..1) given to a muscle when it is first marked Weak. */
+export const WEAK_DEFAULT_STRENGTH = 0.35;
+
+/**
+ * How weak a marked muscle is, 0 (normal strength) .. 1 (very weak).
+ * Strength defaults to 35% when Weak is first tapped.
+ */
+export function weaknessOf(mark) {
+  if (!mark || mark.kind !== "weak") return 0;
+  const raw = Number(mark.strength);
+  const strength = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : WEAK_DEFAULT_STRENGTH;
+  return 1 - strength;
+}
+
+/**
+ * Lost holding force of a weak muscle, in the same units as tension.
+ * A normal muscle quietly holds its joints against gravity and its
+ * antagonists. When it is weak that holding is missing, so the solver
+ * applies this much pull in the opposite direction of the muscle's action.
+ */
+export function weaknessForce(spec, weakness) {
+  if (weakness <= 0) return 0;
+  return weakness * ((spec.tonic || 30) * 0.62 + 9);
+}
+
 const UNSIDED = new Set([
   "hipFlex",
   "hipAbd",
@@ -121,6 +146,8 @@ export function evaluateMuscles(pose, tightness, marks = {}) {
       const amount = Math.max(0, Math.min(1, Number(tightness?.[id]) || 0));
       const mark = marks?.[id];
       const sore = mark && mark.kind === "sore" ? Math.max(0.4, Math.min(1, (mark.intensity || 3) / 3)) : 0;
+      const weakness = weaknessOf(mark);
+      const weakForce = weaknessForce(spec, weakness);
       const rest = rests.get(`${side}:${spec.key}`);
       const length = pathLength(world, spec, side);
       const stiffForce = tensionOf(spec, length, rest, amount);
@@ -129,7 +156,7 @@ export function evaluateMuscles(pose, tightness, marks = {}) {
       const stretchRatio = Math.max(0, (length - rest) / (rest || 1));
       const stretchLoad = Math.min(1, stretchRatio / 0.085);
       const guardLoad = Math.min(1, guardForce / 36);
-      const mode = guardForce > stiffForce ? "sore" : (stiffForce > 0 ? "stiff" : (sore > 0 ? "sore" : "none"));
+      const mode = weakness > 0 ? "weak" : (guardForce > stiffForce ? "sore" : (stiffForce > 0 ? "stiff" : (sore > 0 ? "sore" : "none")));
       muscles.push({
         id,
         key: spec.key,
@@ -139,6 +166,8 @@ export function evaluateMuscles(pose, tightness, marks = {}) {
         length,
         tightness: amount,
         sore,
+        weakness,
+        weakForce,
         stiffForce,
         guardForce,
         force,

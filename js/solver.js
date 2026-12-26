@@ -182,6 +182,40 @@ export function gaitTarget(t) {
   return pose;
 }
 
+function sideWeakness(marks, side, keys) {
+  const tag = side === "R" ? "r" : "l";
+  let weak = 0;
+  for (const key of keys) weak = Math.max(weak, weaknessOfMark(marks, `${tag}-${key}`));
+  return weak;
+}
+
+const POSTERIOR_HIP = ["gluteus-maximus", "biceps-femoris", "semitendinosus", "semimembranosus"];
+const CALVES = ["gastrocnemius", "soleus"];
+
+/**
+ * Whole-body compensations for weak muscles that the joint pulls alone
+ * do not show: a pelvis that tips forward also deepens the lumbar arch,
+ * and soft calves let the knees sit a little bent.
+ */
+function weakCompensations(pose, marks) {
+  if (!marks) return;
+  let posterior = 0;
+  for (const side of ["R", "L"]) {
+    posterior = Math.max(posterior, sideWeakness(marks, side, POSTERIOR_HIP));
+    const calf = sideWeakness(marks, side, CALVES);
+    if (calf > 0) {
+      const knee = `knee.${side}`;
+      pose[knee] = clamp((pose[knee] || 0) + 4.5 * calf, romFor(knee).min, romFor(knee).max);
+    }
+  }
+  if (posterior > 0) {
+    const extraTilt = Math.max(0, (pose.pelvisTilt || 0) - restTrunk().pelvisTilt);
+    // About half a degree of extra lumbar arch per degree of extra anterior tilt.
+    pose.lumbarFlex = clamp((pose.lumbarFlex || 0) - Math.min(6, extraTilt * 0.55) * Math.min(1, posterior / 0.5),
+      romFor("lumbarFlex").min, romFor("lumbarFlex").max);
+  }
+}
+
 function dofKeys() {
   return prepareRig().applications.map((app) => app.key);
 }
@@ -206,11 +240,18 @@ function balance(target, tightness, marks = {}) {
       blame[key] = blame[key] || null;
     }
     for (const muscle of muscles) {
-      if (muscle.force < 0.4) continue;
+      const weak = muscle.weakForce > 0.4;
+      if (muscle.force < 0.4 && !weak) continue;
       for (const dof of muscle.dofs) {
         if (!(dof in grad)) continue;
         const slope = lengthSlope(pose, muscle, dof);
-        const pull = muscle.force * slope;
+        // A weak muscle pulls the opposite way: its missing holding force
+        // lets gravity and the opposing muscles drift the joint away from
+        // the direction this muscle normally pulls.
+        let pull = weak ? -muscle.weakForce * slope : muscle.force * slope;
+        // Weak hip extensors tip the pelvis; the thigh itself only drifts
+        // forward a little, so standing stays upright and the hands stay clear.
+        if (weak && dof.startsWith("hipFlex.")) pull *= 0.4;
         grad[dof] += pull;
         const size = Math.abs(pull);
         if (!blame[dof] || size > blame[dof].size) {
@@ -243,35 +284,60 @@ function stancePhase(t, side) {
 }
 
 /** Muscle torque on one hip, used only to scale the step. Positive increases flexion. */
-function hipPull(side, angle, tightness) {
+function hipPull(side, angle, tightness, marks = {}) {
   const pose = standingPose();
   pose[`hipFlex.${side}`] = angle;
   pose.pelvisTilt = restTrunk().pelvisTilt;
-  const muscles = evaluateMuscles(pose, tightness);
+  const muscles = evaluateMuscles(pose, tightness, marks);
   let pull = 0;
   const dof = `hipFlex.${side}`;
   for (const muscle of muscles) {
-    if (muscle.force < 0.4 || !muscle.dofs.includes(dof)) continue;
+    if (!muscle.dofs.includes(dof)) continue;
+    if (muscle.weakForce > 0.4) {
+      pull -= muscle.weakForce * lengthSlope(pose, muscle, dof);
+      continue;
+    }
+    if (muscle.force < 0.4) continue;
     pull += muscle.force * lengthSlope(pose, muscle, dof);
   }
   return pull;
 }
 
-function stepOffsets(tightness) {
+function weaknessOfMark(marks, id) {
+  const mark = marks?.[id];
+  if (!mark || mark.kind !== "weak") return 0;
+  const raw = Number(mark.strength);
+  const strength = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.35;
+  return 1 - strength;
+}
+
+/** Weak push-off: soft calves cannot drive the foot back, so the stride shortens. */
+function pushOffScale(side, marks) {
+  const tag = side === "R" ? "r" : "l";
+  let weak = 0;
+  for (const key of ["gastrocnemius", "soleus"]) {
+    weak = Math.max(weak, weaknessOfMark(marks, `${tag}-${key}`));
+  }
+  return 1 - 0.22 * weak;
+}
+
+function stepOffsets(tightness, marks = {}) {
   // A negative pull at a flexed hip means something is holding the thigh back.
-  const forwardR = hipPull("R", 22, tightness);
-  const forwardL = hipPull("L", 22, tightness);
+  const forwardR = hipPull("R", 22, tightness, marks);
+  const forwardL = hipPull("L", 22, tightness, marks);
   // A positive pull at an extended hip means something is pulling the thigh forward.
-  const backR = hipPull("R", -14, tightness);
-  const backL = hipPull("L", -14, tightness);
+  const backR = hipPull("R", -14, tightness, marks);
+  const backL = hipPull("L", -14, tightness, marks);
   const scale = (pull, resistSign) => {
     const resist = resistSign * pull;
     if (resist <= 0) return 1;
     return clamp(1 - resist * 0.55, 0.58, 1);
   };
+  const pushR = pushOffScale("R", marks);
+  const pushL = pushOffScale("L", marks);
   const offsets = {
-    R: { forward: 0.072 * scale(forwardR, 1), back: 0.058 * scale(backR, -1), pullF: forwardR, pullB: backR },
-    L: { forward: 0.072 * scale(forwardL, 1), back: 0.058 * scale(backL, -1), pullF: forwardL, pullB: backL },
+    R: { forward: 0.072 * scale(forwardR, 1) * pushR, back: 0.058 * scale(backR, -1) * pushR, pullF: forwardR, pullB: backR },
+    L: { forward: 0.072 * scale(forwardL, 1) * pushL, back: 0.058 * scale(backL, -1) * pushL, pullF: forwardL, pullB: backL },
   };
   return offsets;
 }
@@ -377,6 +443,7 @@ export function solveRest(tightness = {}, marks = {}) {
   target["elbow.R"] = 12;
   target["elbow.L"] = 12;
   const { pose, blame } = balance(target, tightness, marks);
+  weakCompensations(pose, marks);
   const preferred = { ...pose };
   pose.pelvisY = standingPelvisY();
   // Keep standing feet naturally flat and level on the floor
@@ -419,6 +486,7 @@ export function solveFrame(t, tightness = {}, prev = null, marks = {}) {
   const target = gaitTarget(t);
   const { pose: balanced, blame } = balance(target, tightness, marks);
   const pose = balanced;
+  weakCompensations(pose, marks);
   const preferred = copyPose(pose);
   const scales = stepOffsets(tightness, marks);
   const stand = standingPelvisY();
@@ -649,7 +717,142 @@ function describe(pose, target, blame, tightness, marks = {}) {
       (name) => `Trunk: eases forward to guard. Sore ${name} is protecting against stretch.`,
     );
   }
+  lines.push(...weakNotes(pose, target, marks, blame));
   return lines;
+}
+
+function listNames(names) {
+  if (names.length <= 1) return names.join("");
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+}
+
+/** Plain-English notes for muscles marked Weak. */
+function weakNotes(pose, target, marks, blame) {
+  const lines = [];
+  if (!marks) return lines;
+  const weakIds = Object.keys(marks).filter((id) => marks[id] && marks[id].kind === "weak" && weaknessOfMark(marks, id) > 0.02);
+  if (!weakIds.length) return lines;
+  const keyOf = (id) => id.replace(/^[rl]-/, "");
+  const sidesOf = (keys) => {
+    const sides = new Set();
+    for (const id of weakIds) if (keys.includes(keyOf(id))) sides.add(id.startsWith("l-") ? "L" : "R");
+    return sides;
+  };
+  const namesOf = (keys, side = null) => {
+    const names = [];
+    for (const id of weakIds) {
+      if (!keys.includes(keyOf(id))) continue;
+      if (side && (id.startsWith("l-") ? "L" : "R") !== side) continue;
+      const base = muscleById(id)?.name || id;
+      const name = base.replace(/, (right|left)$/i, "");
+      if (!names.includes(name)) names.push(name);
+    }
+    return names;
+  };
+  const tiltDelta = (pose.pelvisTilt || 0) - (target.pelvisTilt || 0);
+  const lumbarDelta = (pose.lumbarFlex || 0) - (target.lumbarFlex || 0);
+  const postSides = sidesOf(POSTERIOR_HIP);
+  if (postSides.size && tiltDelta > 1.5) {
+    const names = namesOf(POSTERIOR_HIP);
+    const sideWord = postSides.size === 2 ? "" : (postSides.has("R") ? " on the right" : " on the left");
+    const arch = lumbarDelta < -1 ? " and the lower back arches more" : "";
+    lines.push(`Pelvis: tilts further forward${arch}. Weak ${listNames(names)}${sideWord} ${names.length > 1 ? "let" : "lets"} the pelvis tip forward.`);
+  }
+  const absNames = namesOf(["rectus-abdominis", "external-oblique"]);
+  if (absNames.length && (lumbarDelta < -1.5 || tiltDelta > 1.5) && !postSides.size) {
+    lines.push(`Trunk: the lower back arches more. Weak ${listNames(absNames)} no longer ${absNames.length > 1 ? "hold" : "holds"} the pelvis and spine steady.`);
+  } else if (absNames.length && lumbarDelta < -1.5 && tiltDelta <= 1.5) {
+    lines.push(`Trunk: the lower back arches more. Weak ${listNames(absNames)} ${absNames.length > 1 ? "stop" : "stops"} holding the trunk steady.`);
+  }
+  const isWalk = target && (Math.abs(target["hipFlex.R"] || 0) > 0.5 || Math.abs(target["hipFlex.L"] || 0) > 0.5 || Math.abs(target["knee.R"] || 0) > 0.5);
+  if (isWalk) {
+    for (const side of ["R", "L"]) {
+      const word = side === "R" ? "Right" : "Left";
+      const hip = `hipFlex.${side}`;
+      if (sideWeakness(marks, side, POSTERIOR_HIP) > 0 && target[hip] < -5 && pose[hip] - target[hip] > 3) {
+        const names = namesOf(POSTERIOR_HIP, side);
+        lines.push(`${word} hip: pushes back less. Weak ${listNames(names)} ${names.length > 1 ? "cannot" : "cannot"} drive hip extension, so the back swing is shorter.`);
+      }
+    }
+    const gmed = sidesOf(["gluteus-medius"]);
+    for (const side of gmed) {
+      const other = side === "R" ? "left" : "right";
+      const drop = side === "R"
+        ? pose.pelvisObliquity - target.pelvisObliquity
+        : target.pelvisObliquity - pose.pelvisObliquity;
+      if (drop > 1.5) {
+        lines.push(`Pelvis: the ${other} hip drops while standing on the ${side === "R" ? "right" : "left"} leg. Weak ${side === "R" ? "right" : "left"} Gluteus medius cannot hold the pelvis level.`);
+      }
+    }
+  } else {
+    const gmed = sidesOf(["gluteus-medius"]);
+    if (gmed.size === 1 && Math.abs(pose.pelvisObliquity - target.pelvisObliquity) > 1.5) {
+      const side = gmed.has("R") ? "right" : "left";
+      const other = side === "right" ? "left" : "right";
+      lines.push(`Pelvis: shifts and the ${other} hip sits lower. Weak ${side} Gluteus medius is not holding that side level.`);
+    }
+  }
+  for (const side of ["R", "L"]) {
+    const calf = sideWeakness(marks, side, CALVES);
+    if (calf <= 0) continue;
+    const word = side === "R" ? "Right" : "Left";
+    const names = namesOf(CALVES, side);
+    const ankle = `ankle.${side}`;
+    if (!isWalk) {
+      if (pose[ankle] - target[ankle] > 1) {
+        lines.push(`${word} ankle: lets the shin drift forward. Weak ${listNames(names)} ${names.length > 1 ? "give" : "gives"} less ankle support, so the knee sits softer.`);
+      }
+    } else if (target[ankle] < -6 && pose[ankle] - target[ankle] > 2) {
+      lines.push(`${word} ankle: pushes off less. Weak ${listNames(names)} ${names.length > 1 ? "give" : "gives"} a softer push-off and a shorter stride.`);
+    }
+    if (lines.length > 7) break;
+  }
+  // Any other weak muscle: describe the joint that drifted furthest from its target.
+  const covered = new Set([...POSTERIOR_HIP, ...CALVES, "gluteus-medius", "rectus-abdominis", "external-oblique"]);
+  const others = weakIds.filter((id) => !covered.has(keyOf(id)));
+  if (others.length && lines.length < 6) {
+    let best = null;
+    for (const [dof, who] of Object.entries(blame || {})) {
+      if (!who || who.mode !== "weak" || !others.includes(who.id)) continue;
+      const delta = Math.abs((pose[dof] || 0) - (target[dof] || 0));
+      if (delta > 1.5 && (!best || delta > best.delta)) best = { dof, id: who.id, delta };
+    }
+    if (best) {
+      const name = (muscleById(best.id)?.name || best.id);
+      lines.push(`${jointPhrase(best.dof)} drifts away from where ${name} normally holds it, because that muscle is weak.`);
+    }
+  }
+  return lines.slice(0, 6);
+}
+
+function jointPhrase(dof) {
+  const [name, side] = dof.split(".");
+  const word = side === "R" ? "Right " : side === "L" ? "Left " : "";
+  const labels = {
+    shoulderRetract: "shoulder: the shoulder blade",
+    shoulderElev: "shoulder",
+    shoulderFlex: "shoulder",
+    shoulderAbd: "shoulder",
+    shoulderRot: "shoulder",
+    elbow: "elbow",
+    wrist: "wrist",
+    forearmSup: "forearm",
+    knee: "knee",
+    ankle: "ankle",
+    hipFlex: "hip",
+    hipAbd: "hip",
+    hipRot: "hip",
+    lumbarFlex: "Trunk: the lower back",
+    lumbarLat: "Trunk",
+    pelvisTilt: "Pelvis",
+    pelvisObliquity: "Pelvis",
+    cervicalFlex: "Neck",
+    headNod: "Head",
+  };
+  const label = labels[name] || name;
+  if (label.includes(":")) return label;
+  return `${word}${label}`.replace(/^(\w)/, (c) => c.toUpperCase());
 }
 
 /**
