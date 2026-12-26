@@ -127,6 +127,8 @@ h1 {
 
 .walk-controls { align-items: center; }
 
+#stand-toggle[hidden] { display: none; }
+
 #walk-toggle[aria-pressed="true"] {
   background: #f3ddd8;
   color: var(--ink);
