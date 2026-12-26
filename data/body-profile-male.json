@@ -1,0 +1,22 @@
+{
+  "units": "cm",
+  "note": "Default male figure, an athletic young-adult male build shown at 180 cm. These are the male mannequin's own proportions scaled up from its 168 cm mesh, so the sliders start from the authored shape. bust is the chest circumference and underbust the lower chest. Edit these, or export JSON, to match a real person's measurements. Saved separately from the female profile.",
+  "height": 180,
+  "biacromialCm": 35.4,
+  "bust": 97.5,
+  "underbust": 75.0,
+  "waist": 75.0,
+  "hips": 99.6,
+  "thigh": 60.0,
+  "calf": 37.9,
+  "upperArm": 33.2,
+  "inseam": 75.0,
+  "legLength": 93.2,
+  "fat": 50,
+  "posture": {
+    "pelvisTilt": 12,
+    "lumbarFlex": -7,
+    "shoulderFlex": 0,
+    "shoulderAbd": 0
+  }
+}
