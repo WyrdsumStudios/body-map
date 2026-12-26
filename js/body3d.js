@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=28";
+import { idlePose } from "./solver.js?v=29";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -78,6 +78,17 @@ let look = {
   reducedMotion: false,
 };
 let currentPose = null;
+// Displayed pose follows the solved target. Walk playback stays locked to the
+// solved frame so a smooth cycle is not lagged. Pose changes while standing,
+// and the ease back to standing after Pause, use frame-rate-independent damping.
+// Starting Walk blends from the pose on screen into the stride over 400 ms.
+let displayPoseState = null;
+let blendFrom = null;
+let blendElapsed = 0;
+let blendDuration = 0.4;
+let wasPlaying = false;
+let lastWalkPose = null;
+const POSE_TAU = 0.13;
 let tensions = {};
 let guarding = {};
 let activity = {};
@@ -243,7 +254,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=28");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=29");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -404,6 +415,77 @@ function packedVertices(array) {
   return vertices;
 }
 
+function copyPoseValues(pose) {
+  return pose ? { ...pose } : null;
+}
+
+function blendPoses(from, to, u) {
+  const out = { ...to };
+  const keys = new Set([...Object.keys(from || {}), ...Object.keys(to || {})]);
+  for (const key of keys) {
+    const a = Number(from?.[key]);
+    const b = Number(to?.[key]);
+    if (!Number.isFinite(a) && !Number.isFinite(b)) continue;
+    const av = Number.isFinite(a) ? a : 0;
+    const bv = Number.isFinite(b) ? b : 0;
+    out[key] = av + (bv - av) * u;
+  }
+  return out;
+}
+
+function poseDistance(a, b) {
+  if (!a || !b) return Infinity;
+  let worst = 0;
+  for (const key of Object.keys(b)) {
+    if (typeof b[key] !== "number") continue;
+    worst = Math.max(worst, Math.abs((a[key] ?? 0) - b[key]));
+  }
+  return worst;
+}
+
+function smoothstep(u) {
+  const x = Math.max(0, Math.min(1, u));
+  return x * x * (3 - 2 * x);
+}
+
+function followPose(dt) {
+  if (!currentPose) return null;
+  const snap = Boolean(look.snapPose) || Boolean(look.reducedMotion);
+  const playing = Boolean(look.playing && look.walking);
+  if (!displayPoseState || snap) {
+    displayPoseState = copyPoseValues(currentPose);
+    blendFrom = null;
+    blendElapsed = 0;
+    wasPlaying = playing;
+    if (look.walking) lastWalkPose = copyPoseValues(currentPose);
+    return displayPoseState;
+  }
+  if (playing && !wasPlaying) {
+    blendFrom = copyPoseValues(displayPoseState);
+    blendElapsed = 0;
+    blendDuration = 0.4;
+  }
+  wasPlaying = playing;
+  if (playing) {
+    lastWalkPose = copyPoseValues(currentPose);
+    if (blendFrom) {
+      blendElapsed += dt;
+      const u = smoothstep(blendElapsed / blendDuration);
+      displayPoseState = blendPoses(blendFrom, currentPose, u);
+      if (blendElapsed >= blendDuration) blendFrom = null;
+      return displayPoseState;
+    }
+    displayPoseState = copyPoseValues(currentPose);
+    return displayPoseState;
+  }
+  // Pause: the app returns the target to standing. Ease out of the last stride
+  // instead of freezing or snapping.
+  const alpha = 1 - Math.exp(-dt / POSE_TAU);
+  displayPoseState = blendPoses(displayPoseState, currentPose, alpha);
+  if (poseDistance(displayPoseState, currentPose) < 0.02) displayPoseState = copyPoseValues(currentPose);
+  return displayPoseState;
+}
+
 function render() {
   if (!renderer) return;
   const dt = Math.min(0.05, clock.getDelta());
@@ -414,9 +496,11 @@ function render() {
   }
   controls.update();
   elapsed += dt;
-  const displayPose = currentPose && !look.walking && !look.reducedMotion
-    ? idlePose(currentPose, elapsed)
-    : currentPose;
+  const followed = followPose(dt);
+  const idleBase = followed || currentPose;
+  const displayPose = idleBase && !look.walking && !look.reducedMotion
+    ? idlePose(idleBase, elapsed)
+    : idleBase;
   if (mesh && displayPose) applyPose(displayPose);
   const pulse = look.playing ? 0.5 + 0.5 * Math.sin(performance.now() / 220) : 0;
   if (mesh) paintColors(pulse);
@@ -1042,3 +1126,4 @@ function parseGlb(buffer) {
 }
 
 void FLOOR;
+

@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { clampStrength, createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=28";
-import { solveFrame, solveRest } from "./solver.js?v=28";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=28";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=29";
+import { solveFrame, solveRest } from "./solver.js?v=29";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=29";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -253,6 +253,8 @@ function bindControls() {
   document.getElementById("walk-toggle").addEventListener("click", () => {
     if (state.playing) {
       state.playing = false;
+      // Ease back to standing instead of freezing mid-stride.
+      state.walk = false;
       stopLoop();
       render();
       return;
@@ -380,6 +382,8 @@ function syncBody() {
     playing: state.playing && !reduceMotion.matches,
     walking: state.walk && state.surface === "body",
     reducedMotion: reduceMotion.matches,
+    // URL-pinned frames stay exact for screenshots and checks.
+    snapPose: state.frozen || new URLSearchParams(location.search).has("walk") || new URLSearchParams(location.search).has("play"),
   });
 }
 

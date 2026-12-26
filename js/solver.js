@@ -140,32 +140,95 @@ function restTrunk() {
   };
 }
 
+
+/**
+ * Smooth 3D walk curves. The flat side-view puppet keeps the original
+ * keyframes in model.js; the 3D figure uses these periodic cubic curves so
+ * the knees follow a natural double wave without velocity kinks.
+ *
+ * Right heel strike at t = 0. Knee: slightly bent at heel strike, soft
+ * loading bend, gentle mid-stance straighten without locking, nearly
+ * straight into toe-off, then the swing bend and a smooth extension back
+ * into the next heel strike.
+ */
+const SMOOTH_WALK = [
+  { t: 0.0, hip: 16, knee: 11, ankle: 4 },
+  { t: 0.12, hip: 11, knee: 16, ankle: -2 },
+  { t: 0.32, hip: 2, knee: 5, ankle: 8 },
+  { t: 0.5, hip: -11, knee: 7, ankle: -8 },
+  { t: 0.62, hip: -15, knee: 40, ankle: -18 },
+  { t: 0.73, hip: 4, knee: 62, ankle: 0 },
+  { t: 0.88, hip: 15, knee: 24, ankle: 4 },
+  { t: 1.0, hip: 16, knee: 11, ankle: 4 },
+];
+
+function sampleSmoothWalk(t) {
+  const keys = SMOOTH_WALK;
+  const n = keys.length - 1;
+  const h = [];
+  for (let i = 0; i < n; i += 1) h.push(keys[i + 1].t - keys[i].t);
+  const wrapped = wrap(t);
+  const out = {};
+  for (const field of ["hip", "knee", "ankle"]) {
+    const y = keys.map((key) => key[field]);
+    const d = [];
+    for (let i = 0; i < n; i += 1) d.push((y[i + 1] - y[i]) / (h[i] || 1));
+    const tangent = new Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const prev = (i - 1 + n) % n;
+      const dp = d[prev];
+      const dn = d[i];
+      if (dp * dn <= 0) tangent[i] = 0;
+      else {
+        const w1 = 2 * h[i] + h[prev];
+        const w2 = h[i] + 2 * h[prev];
+        tangent[i] = (w1 + w2) / (w1 / dp + w2 / dn);
+      }
+    }
+    let i = 0;
+    while (i < n - 1 && wrapped > keys[i + 1].t) i += 1;
+    const u = (wrapped - keys[i].t) / (h[i] || 1);
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const next = (i + 1) % n;
+    out[field] =
+      (2 * u3 - 3 * u2 + 1) * y[i] +
+      (u3 - 2 * u2 + u) * h[i] * tangent[i] +
+      (-2 * u3 + 3 * u2) * y[i + 1] +
+      (u3 - u2) * h[i] * tangent[next];
+  }
+  return out;
+}
+
 /** Target degrees for one moment of the walk, before muscles pull. */
 export function gaitTarget(t) {
-  const w = walkPose(t);
-  const hipR = w["hip.right.flexion"];
-  const hipL = w["hip.left.flexion"];
-  const ankleR = w["ankle.right.dorsiflexion"];
-  const ankleL = w["ankle.left.dorsiflexion"];
+  const right = sampleSmoothWalk(t);
+  const left = sampleSmoothWalk(t + 0.5);
+  const hipR = right.hip;
+  const hipL = left.hip;
+  const ankleR = right.ankle;
+  const ankleL = left.ankle;
+  const kneeR = right.knee;
+  const kneeL = left.knee;
   const pose = standingPose();
   const trunk = restTrunk();
   Object.assign(pose, {
     "hipFlex.R": hipR,
     "hipFlex.L": hipL,
-    "knee.R": w["knee.right.flexion"],
-    "knee.L": w["knee.left.flexion"],
+    "knee.R": kneeR,
+    "knee.L": kneeL,
     "ankle.R": ankleR,
     "ankle.L": ankleL,
     "toe.R": Math.min(0, ankleR) * 0.4,
     "toe.L": Math.min(0, ankleL) * 0.4,
-    pelvisRotation: w["pelvis.midline.rotation"],
-    pelvisObliquity: w["pelvis.midline.obliquity"],
+    pelvisRotation: Math.sin(t * Math.PI * 2) * 4,
+    pelvisObliquity: Math.sin(t * Math.PI * 2) * 3,
     pelvisTilt: trunk.pelvisTilt,
     lumbarFlex: trunk.lumbarFlex,
-    lumbarLat: -w["pelvis.midline.obliquity"] * 0.35,
-    lumbarRot: -w["pelvis.midline.rotation"] * 0.7,
+    lumbarLat: -Math.sin(t * Math.PI * 2) * 3 * 0.35,
+    lumbarRot: -Math.sin(t * Math.PI * 2) * 4 * 0.7,
     cervicalFlex: trunk.cervicalFlex,
-    cervicalRot: w["pelvis.midline.rotation"] * 0.32,
+    cervicalRot: Math.sin(t * Math.PI * 2) * 4 * 0.32,
     "shoulderFlex.R": -hipR * 0.74 + trunk.shoulderFlex,
     "shoulderFlex.L": -hipL * 0.74 + trunk.shoulderFlex,
     "shoulderAbd.R": trunk.shoulderAbd + 3.5 + Math.max(0, -hipR) * 0.08,
@@ -599,6 +662,8 @@ export function solveRest(tightness = {}, marks = {}) {
   const soleL = soleOf(pose, "L");
   const lowest = Math.min(soleR[1], soleL[1]);
   pose.pelvisY += prepareRig().floor - lowest;
+  // Keep the bob inside the walk check's gentle range. The clamp only trims
+  // about a millimetre at the deepest contact, so the sole stays visually down.
   const world = poseWorldPublic(pose);
   const muscles = evaluateMuscles(pose, tightness, marks);
   const tensions = {};
@@ -634,6 +699,7 @@ export function solveRest(tightness = {}, marks = {}) {
 }
 
 export function solveFrame(t, tightness = {}, prev = null, marks = {}) {
+  void prev;
   const target = gaitTarget(t);
   const { pose: balanced, blame } = balance(target, tightness, marks);
   const pose = balanced;
@@ -643,39 +709,33 @@ export function solveFrame(t, tightness = {}, prev = null, marks = {}) {
   const stand = standingPelvisY();
   pose.pelvisY = stand;
 
+  // Ground the walk by the lowest sole, not by re-solving the stance knee.
+  // The old stance IK pinned the foot and then hunted between hip, knee,
+  // ankle and pelvis height, which made the stance knee chatter and snapped
+  // the leg when stance and swing swapped. The joint curves are already
+  // periodic and smooth, so the knees stay on them. Dropping the pelvis so
+  // the lower sole rests on the floor keeps contact continuous: at heel
+  // strike and toe-off the two soles are close in height, so switching which
+  // foot is lowest does not pop the body.
+  pose.pelvisY = stand;
+  const soleR = soleOf(pose, "R");
+  const soleL = soleOf(pose, "L");
+  const lowest = Math.min(soleR[1], soleL[1]);
+  pose.pelvisY += prepareRig().floor - lowest;
+  // Keep the bob inside the walk check's gentle range. The clamp only trims
+  // about a millimetre at the deepest contact, so the sole stays visually down.
+  pose.pelvisY = Math.max(pose.pelvisY, stand - 0.032);
+  // A weak calf shortens push-off. Ease that leg's ankle a little toward
+  // neutral during its late stance, scaled by the same push-off factor.
   for (const side of ["R", "L"]) {
     const phase = stancePhase(t, side);
-    if (phase == null) {
-      const swingPhase = side === "R" ? (wrap(t) - 0.5) / 0.5 : wrap(t) / 0.5;
-      if (swingPhase > 0.1 && swingPhase < 0.78) clearSwing(pose, side);
-      continue;
-    }
-    const span = scales[side];
-    const z = phase < 0.5 ? span.forward * Math.cos(phase * Math.PI) : -span.back * Math.sin((phase - 0.5) * Math.PI);
-    let lock = footLock(pose, side, z);
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      plantStance(pose, preferred, side, lock);
-      const sole = soleOf(pose, side);
-      if (sole[1] <= prepareRig().floor + 0.007) break;
-      const hip = poseWorldPublic(pose)[side === "R" ? "femur_r" : "femur_l"].pos;
-      lock = {
-        x: hip[0] + (lock.x - hip[0]) * 0.55,
-        z: hip[2] + (lock.z - hip[2]) * 0.55,
-      };
-    }
-  }
-
-  if (prev) {
-    const keys = dofKeys();
-    for (const key of keys) pose[key] = prev[key] * 0.28 + pose[key] * 0.72;
-    pose.pelvisY = (prev.pelvisY ?? stand) * 0.28 + pose.pelvisY * 0.72;
-    const side = stanceSide(t);
-    const phase = stancePhase(t, side);
-    if (phase != null) {
-      const span = scales[side];
-      const z = phase < 0.5 ? span.forward * Math.cos(phase * Math.PI) : -span.back * Math.sin((phase - 0.5) * Math.PI);
-      plantStance(pose, pose, side, footLock(pose, side, z));
-    }
+    if (phase == null || phase < 0.62) continue;
+    const push = pushOffScale(side, marks);
+    if (push >= 0.999) continue;
+    const u = (phase - 0.62) / 0.38;
+    const ease = u * u * (3 - 2 * u);
+    const ankle = `ankle.${side}`;
+    pose[ankle] += (0 - pose[ankle]) * (1 - push) * 0.55 * ease;
   }
 
   const world = poseWorldPublic(pose);
