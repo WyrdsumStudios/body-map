@@ -481,12 +481,13 @@ def repose_arms(verts, faces, joints, bones, weight_index, weight_value):
 
         # Step 1: Rotate whole arm smoothly down from A-pose to relaxed hang
         current = elbow - shoulder
-        # Closer to the ribs than the old 9 deg hang, so the armpit gap closes
-        # without driving the forearm into the hip.
+        # A little closer to the ribs than the old 9 deg hang, so the armpit
+        # gap narrows gently. Below about 6 deg the elbow relax step leaves
+        # medial hand vertices behind and the hand tears forward, so stay at 8.
         desired = np.array([
-            outward * math.sin(math.radians(-1.5)),
-            -math.cos(math.radians(-1.5)),
-            -0.008,
+            outward * math.sin(math.radians(8.0)),
+            -math.cos(math.radians(8.0)),
+            -0.015,
         ])
         desired = desired / np.linalg.norm(desired)
         start = current / (np.linalg.norm(current) or 1.0)
@@ -574,35 +575,44 @@ def repose_arms(verts, faces, joints, bones, weight_index, weight_value):
     return verts, joints
 
 
-def tuck_arms(verts, joints, bones, weight_index, weight_value):
-    """Slide each hanging arm inward toward the ribs so the armpit opening narrows.
+def ease_upper_arm_in(verts, joints, bones, weight_index, weight_value):
+    """Bring only the upper arm a few millimetres toward the ribs.
 
-    The shoulder-to-elbow hang is already nearly vertical. The remaining dark
-    opening is the arm sitting a little outside the ribcage, so a medial slide
-    closes it without folding the forearm into the hip.
+    Pass 3 slid the whole arm, hand included, 1.6 cm inward, which laid the
+    hands over the front of the thighs. Here the shift is full on the humerus
+    and fades out along the forearm, so the wrist and hand stay where the
+    relaxed hang put them, cleanly outside the hips. The shift moves the whole
+    upper-arm cross-section together, so the arm keeps its volume.
     """
     verts = np.array(verts, np.float64, copy=True)
     joints = {key: np.array(value, np.float64) for key, value in joints.items()}
     names = [bone["name"] for bone in bones]
-    shift = 0.016
+    shift = 0.005
     for side in ("r", "l"):
         outward = -1.0 if side == "r" else 1.0
-        arm_bones = [names.index(name) for name in (f"humerus_{side}", f"forearm_{side}", f"hand_{side}")]
-        influence = np.zeros(len(verts), dtype=np.float64)
-        for slot in range(4):
-            hit = np.isin(weight_index[:, slot], arm_bones)
-            influence += np.where(hit, weight_value[:, slot], 0.0)
-        # Include a little of the deltoid so the shoulder cap follows, but
-        # leave the ribcage where it is.
-        w = smoothstep(0.18, 0.72, influence)
+
+        def infl(parts):
+            ids = [names.index(f"{part}_{side}") for part in parts]
+            total = np.zeros(len(verts), dtype=np.float64)
+            for slot in range(4):
+                hit = np.isin(weight_index[:, slot], ids)
+                total += np.where(hit, weight_value[:, slot], 0.0)
+            return total
+
+        upper = infl(["humerus"])
+        fore = infl(["forearm", "hand"])
+        arm = upper + fore
+        # 1 on the upper arm, fading to 0 toward the wrist.
+        share = np.where(arm > 1e-6, upper / np.maximum(arm, 1e-6), 0.0)
+        w = smoothstep(0.18, 0.72, arm) * smoothstep(0.15, 0.85, share)
         verts[:, 0] -= outward * shift * w
-        for key in (f"{side}-shoulder", f"{side}-elbow", f"{side}-hand", f"{side}-hand-3"):
-            if key in joints:
-                amount = shift if key != f"{side}-shoulder" else shift * 0.55
-                joints[key] = np.array(joints[key], np.float64)
-                joints[key][0] -= outward * amount
-        print(f"arm {side} tucked inward {shift:.3f} m, {int((w > 0.2).sum())} verts")
+        elbow_key = f"{side}-elbow"
+        if elbow_key in joints:
+            joints[elbow_key] = np.array(joints[elbow_key], np.float64)
+            joints[elbow_key][0] -= outward * shift * 0.5
+        print(f"arm {side} upper arm eased inward {shift:.3f} m, {int((w > 0.2).sum())} verts")
     return verts, joints
+
 
 def to_metres(verts, joints):
     """Feet on the floor, height 1.68 m, facing +Z, anatomical right at -X."""
@@ -1073,7 +1083,7 @@ def main():
     preview = make_bones(joints, verts)
     arm_i, arm_w = skin_weights(verts.astype(np.float32), preview)
     verts, joints = repose_arms(verts, faces, joints, preview, arm_i, arm_w)
-    verts, joints = tuck_arms(verts, joints, preview, arm_i, arm_w)
+    verts, joints = ease_upper_arm_in(verts, joints, preview, arm_i, arm_w)
     verts = smooth_mannequin_chest(verts, faces)
     tris = triangulate(faces)
     normals = vertex_normals(verts, tris)

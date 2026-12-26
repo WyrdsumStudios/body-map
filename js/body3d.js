@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=24";
+import { idlePose } from "./solver.js?v=25";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -225,7 +225,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=24");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=25");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
