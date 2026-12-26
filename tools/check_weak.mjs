@@ -48,22 +48,42 @@ for (const [k, dof, dir] of [["rectus-abdominis", "lumbarFlex", -1], ["rhomboid-
   const d = r.pose[dof] - rest.pose[dof];
   assert(d * dir > 1, `weak ${k}: ${dof} ${f(rest.pose[dof])} -> ${f(r.pose[dof])}; notes: ${r.notes.join(" | ")}`);
 }
-// stiff and sore unchanged vs backup
+// stiff and sore unchanged vs the previous version, except for the standing
+// upright counter-balance (pass 7). Expected deltas from that reflex:
+//  - standing with a pelvis that tipped forward (stiff hip flexors) now arches
+//    the lower back, rounds the upper back a little (new thoracicFlex angle,
+//    0 before) and tilts the neck/head back so the eyes stay level, and adds
+//    one "Upright balance" note;
+//  - every Walk frame, and standing poses where the pelvis did not tip
+//    forward (sore marks), stay identical; thoracicFlex stays 0 there.
 const backup = await import("/workspace/body-map-pass6-backup/js/solver.js");
 const { applyBodyProfile: applyOld } = await import("/workspace/body-map-pass6-backup/js/fk.js");
 const stiff = { "r-iliopsoas": 0.8, "r-rectus-femoris": 0.8, "l-erector-spinae": 0.6 };
 const stiffMarks = { "r-iliopsoas": { kind: "stiff", intensity: 3 } };
 const soreMarks = { "r-biceps-femoris": { kind: "sore", intensity: 3 }, "l-gastrocnemius": { kind: "sore", intensity: 3 } };
+const UPRIGHT_KEYS = new Set(["lumbarFlex", "thoracicFlex", "cervicalFlex", "headNod"]);
 let maxDiff = 0;
+let standDiff = 0;
 for (const [t, tight, marks] of [[null, stiff, stiffMarks], [null, {}, soreMarks], [0.3, stiff, stiffMarks], [0.62, {}, soreMarks], [0.62, stiff, {}]]) {
   const now = t == null ? solveRest(tight, marks) : solveFrame(t, tight, null, marks);
   applyOld(profile);
   const old = t == null ? backup.solveRest(tight, marks) : backup.solveFrame(t, tight, null, marks);
   applyBodyProfile(profile);
-  for (const k of Object.keys(now.pose)) if (typeof now.pose[k] === "number") maxDiff = Math.max(maxDiff, Math.abs(now.pose[k] - old.pose[k]));
-  if (JSON.stringify(now.notes) !== JSON.stringify(old.notes)) { console.log("notes differ", now.notes, old.notes); maxDiff = 99; }
+  const standingReflex = t == null && Boolean(now.upright && now.upright.active);
+  for (const k of Object.keys(now.pose)) {
+    if (typeof now.pose[k] !== "number") continue;
+    const before = old.pose[k] ?? (k === "thoracicFlex" ? 0 : undefined);
+    const d = Math.abs(now.pose[k] - before);
+    if (standingReflex && UPRIGHT_KEYS.has(k)) { standDiff = Math.max(standDiff, d); continue; }
+    maxDiff = Math.max(maxDiff, d);
+  }
+  if (t != null || !standingReflex) assert((now.pose.thoracicFlex || 0) === 0, "thoracicFlex stays 0 outside standing compensation (t=" + t + ")");
+  const nowNotes = now.notes.filter((n) => !n.startsWith("Upright balance:"));
+  if (JSON.stringify(nowNotes) !== JSON.stringify(old.notes)) { console.log("notes differ", now.notes, old.notes); maxDiff = 99; }
+  if (standingReflex) assert(now.notes.some((n) => n.startsWith("Upright balance:")), "standing stiff pose carries the upright balance note");
 }
-assert(maxDiff < 1e-9, `stiff/sore poses and notes identical to previous version (max diff ${maxDiff})`);
+assert(maxDiff < 1e-9, "stiff/sore walk frames and non-compensating standing poses identical to previous version, apart from the upright reflex (max diff " + maxDiff + ")");
+assert(standDiff > 1, "standing stiff hip flexors now counter-balance upright (largest spine/neck change " + f(standDiff) + " deg)");
 // records persistence
 const rec = createRecord({ muscleId: "r-soleus", kind: "weak" });
 assert(rec.kind === "weak" && rec.strength === 0.35, "weak record keeps kind and defaults to 35% strength");
