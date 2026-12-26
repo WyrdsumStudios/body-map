@@ -231,18 +231,10 @@ def modest_surface(verts, faces, joints):
         & (verts[:, 2] > pelvis[2] + 0.15)
     )
     print(f"modest chest vertices {int(chest_modest.sum())}")
-    # Pull nipple cap vertices strictly onto the surrounding smooth breast plane, then relax the full chest
-    for _ in range(18):
-        border_z = {}
-        for index in np.flatnonzero(nipple):
-            ring = [other for other in nbrs[index] if not nipple[other]]
-            if ring:
-                border_z[index] = float(verts[ring, 2].mean())
-        for index, bz in border_z.items():
-            if verts[index, 2] > bz:
-                verts[index, 2] = bz
-        verts = relax(verts, nbrs, nipple, 4, 0.8)
-    verts = relax(verts, nbrs, chest_modest, 70, 0.72)
+    # Dissolve the nipple spiral into the surrounding breast, then relax the
+    # whole anterior mound so no bump, dimple, or shading spot remains.
+    verts = relax(verts, nbrs, nipple, 28, 0.82)
+    verts = relax(verts, nbrs, chest_modest, 90, 0.7)
 
     hip_y = joints["l-upper-leg"][1]
     crotch = (
@@ -408,6 +400,67 @@ def smoothstep(edge0, edge1, x):
     return t * t * (3.0 - 2.0 * t)
 
 
+
+def smooth_mannequin_chest(verts, faces):
+    """Broad Laplacian polish of the anterior breast so nipple spots disappear."""
+    verts = np.array(verts, np.float64, copy=True)
+    nbrs = neighbors_from_faces(len(verts), faces)
+    chest = (
+        (np.abs(verts[:, 0]) > 0.012)
+        & (np.abs(verts[:, 0]) < 0.145)
+        & (verts[:, 1] > 1.08)
+        & (verts[:, 1] < 1.30)
+        & (verts[:, 2] > 0.045)
+    )
+    # Include a slightly wider halo so the smoothed patch blends into the chest.
+    halo = chest.copy()
+    for index in np.flatnonzero(chest):
+        for other in nbrs[index]:
+            if verts[other, 2] > 0.02 and abs(verts[other, 0]) < 0.16 and 1.06 < verts[other, 1] < 1.32:
+                halo[other] = True
+    print(f"mannequin chest polished {int(halo.sum())}")
+    verts = relax(verts, nbrs, halo, 36, 0.62)
+    # Remove any remaining local bump relative to a wider neighborhood.
+    for _ in range(8):
+        updated = verts.copy()
+        for index in np.flatnonzero(chest):
+            ring = nbrs[index]
+            if len(ring) < 3:
+                continue
+            avg = verts[ring].mean(axis=0)
+            # Only pull forward spikes back; keep the breast volume.
+            if verts[index, 2] > avg[2] + 0.0012:
+                updated[index] = verts[index] * 0.25 + avg * 0.75
+            else:
+                updated[index] = verts[index] * 0.55 + avg * 0.45
+        verts = updated
+    return verts
+
+
+def fill_armpit(verts, faces, joints):
+    """Drop the armpit roof so the dark opening between arm and ribs closes."""
+    verts = np.array(verts, np.float64, copy=True)
+    nbrs = neighbors_from_faces(len(verts), faces)
+    for side in ("r", "l"):
+        shoulder = np.array(joints[f"{side}-shoulder"], np.float64)
+        outward = -1.0 if side == "r" else 1.0
+        lat = (verts[:, 0] - shoulder[0]) * outward
+        pocket = (
+            (verts[:, 1] < shoulder[1] - 0.01)
+            & (verts[:, 1] > shoulder[1] - 0.13)
+            & (lat > -0.045)
+            & (lat < 0.055)
+            & (np.abs(verts[:, 2] - shoulder[2]) < 0.07)
+        )
+        print(f"armpit fill {side} {int(pocket.sum())} shoulder y {shoulder[1]:.3f}")
+        for index in np.flatnonzero(pocket):
+            mid = 1.0 - min(1.0, abs(lat[index] - 0.005) / 0.055)
+            verts[index, 1] -= 0.055 * max(0.25, mid)
+            verts[index, 0] -= outward * 0.012 * max(0.0, mid)
+        verts = relax(verts, nbrs, pocket, 8, 0.4)
+    return verts
+
+
 def repose_arms(verts, faces, joints, bones, weight_index, weight_value):
     """Hang each arm naturally at the sides using smooth angle-weighted rotation.
 
@@ -428,9 +481,12 @@ def repose_arms(verts, faces, joints, bones, weight_index, weight_value):
 
         # Step 1: Rotate whole arm smoothly down from A-pose to relaxed hang
         current = elbow - shoulder
+        # A little closer to the ribs than the old 9 deg hang, so the armpit
+        # gap narrows gently. Below about 6 deg the elbow relax step leaves
+        # medial hand vertices behind and the hand tears forward, so stay at 8.
         desired = np.array([
-            outward * math.sin(math.radians(9.0)),
-            -math.cos(math.radians(9.0)),
+            outward * math.sin(math.radians(8.0)),
+            -math.cos(math.radians(8.0)),
             -0.015,
         ])
         desired = desired / np.linalg.norm(desired)
@@ -518,6 +574,46 @@ def repose_arms(verts, faces, joints, bones, weight_index, weight_value):
 
     return verts, joints
 
+
+def ease_upper_arm_in(verts, joints, bones, weight_index, weight_value):
+    """Bring only the upper arm a few millimetres toward the ribs.
+
+    Pass 3 slid the whole arm, hand included, 1.6 cm inward, which laid the
+    hands over the front of the thighs. Here the shift is full on the humerus
+    and fades out along the forearm, so the wrist and hand stay where the
+    relaxed hang put them, cleanly outside the hips. The shift moves the whole
+    upper-arm cross-section together, so the arm keeps its volume.
+    """
+    verts = np.array(verts, np.float64, copy=True)
+    joints = {key: np.array(value, np.float64) for key, value in joints.items()}
+    names = [bone["name"] for bone in bones]
+    shift = 0.005
+    for side in ("r", "l"):
+        outward = -1.0 if side == "r" else 1.0
+
+        def infl(parts):
+            ids = [names.index(f"{part}_{side}") for part in parts]
+            total = np.zeros(len(verts), dtype=np.float64)
+            for slot in range(4):
+                hit = np.isin(weight_index[:, slot], ids)
+                total += np.where(hit, weight_value[:, slot], 0.0)
+            return total
+
+        upper = infl(["humerus"])
+        fore = infl(["forearm", "hand"])
+        arm = upper + fore
+        # 1 on the upper arm, fading to 0 toward the wrist.
+        share = np.where(arm > 1e-6, upper / np.maximum(arm, 1e-6), 0.0)
+        w = smoothstep(0.18, 0.72, arm) * smoothstep(0.15, 0.85, share)
+        verts[:, 0] -= outward * shift * w
+        elbow_key = f"{side}-elbow"
+        if elbow_key in joints:
+            joints[elbow_key] = np.array(joints[elbow_key], np.float64)
+            joints[elbow_key][0] -= outward * shift * 0.5
+        print(f"arm {side} upper arm eased inward {shift:.3f} m, {int((w > 0.2).sum())} verts")
+    return verts, joints
+
+
 def to_metres(verts, joints):
     """Feet on the floor, height 1.68 m, facing +Z, anatomical right at -X."""
     body_min = verts.min(axis=0)
@@ -544,6 +640,41 @@ def triangulate(faces):
             tris.append([face[0], face[1], face[2]])
             tris.append([face[0], face[2], face[3]])
     return np.asarray(tris, np.int32)
+
+
+def smooth_chest_normals(verts, normals, tris):
+    """The nipple is a dense spiral. Flattening it leaves degenerate triangles
+    whose face normals point sideways, which shades as two dark spots.
+    Rebuild chest normals from the surrounding breast and smooth that field.
+    """
+    normals = np.array(normals, np.float64, copy=True)
+    nbrs = neighbors_from_faces(len(verts), [list(tri) for tri in tris])
+    chest = (
+        (np.abs(verts[:, 0]) > 0.02)
+        & (np.abs(verts[:, 0]) < 0.13)
+        & (verts[:, 1] > 1.12)
+        & (verts[:, 1] < 1.28)
+        & (verts[:, 2] > 0.07)
+    )
+    sideways = chest & (normals[:, 2] < 0.72)
+    print(f"chest sideways normals replaced {int(sideways.sum())}")
+    for index in np.flatnonzero(sideways):
+        ring = [other for other in nbrs[index] if normals[other, 2] >= 0.72]
+        if ring:
+            normals[index] = normals[ring].mean(axis=0)
+        else:
+            normals[index] = (0.0, 0.0, 1.0)
+    for _ in range(18):
+        updated = normals.copy()
+        for index in np.flatnonzero(chest):
+            ring = nbrs[index]
+            if len(ring) == 0:
+                continue
+            updated[index] = normals[index] * 0.25 + normals[ring].mean(axis=0) * 0.75
+        normals = updated
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    lengths[lengths < 1e-8] = 1
+    return (normals / lengths).astype(np.float32)
 
 
 def vertex_normals(verts, tris):
@@ -952,12 +1083,15 @@ def main():
     preview = make_bones(joints, verts)
     arm_i, arm_w = skin_weights(verts.astype(np.float32), preview)
     verts, joints = repose_arms(verts, faces, joints, preview, arm_i, arm_w)
+    verts, joints = ease_upper_arm_in(verts, joints, preview, arm_i, arm_w)
+    verts = smooth_mannequin_chest(verts, faces)
     tris = triangulate(faces)
     normals = vertex_normals(verts, tris)
     outward = np.mean(np.einsum("ij,ij->i", normals, verts - verts.mean(0)))
     if outward < 0:
         tris = tris[:, ::-1]
         normals = vertex_normals(verts, tris)
+    normals = smooth_chest_normals(verts, normals, tris)
     bones = make_bones(joints, verts)
     for bone in bones:
         parent_q = (1, 0, 0, 0)  # placeholder, checked below
