@@ -1,4 +1,4 @@
-const CACHE = "body-map-v28";
+const CACHE = "body-map-v29";
 const SHELL = [
   "./",
   "./index.html",
@@ -7,7 +7,7 @@ const SHELL = [
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
-  "./js/app.js?v=28",
+  "./js/app.js?v=29",
   "./js/muscles.js",
   "./js/model.js",
   "./js/records.js",
@@ -18,14 +18,14 @@ const SHELL = [
   "./js/muscle-data.js",
   "./js/muscle-model.js",
   "./js/solver.js",
-  "./js/body3d.js?v=28",
-  "./js/solver.js?v=28",
-  "./js/body-shape.js?v=28",
+  "./js/body3d.js?v=29",
+  "./js/solver.js?v=29",
+  "./js/body-shape.js?v=29",
   "./data/body-profile.json",
   "./vendor/three/three.core.js",
   "./vendor/three/three.module.js",
   "./vendor/three/addons/controls/OrbitControls.js",
-  "./assets/body/female-mannequin.gltf?v=28",
+  "./assets/body/female-mannequin.gltf?v=29",
   "./assets/puppet/puppet.json",
   "./assets/puppet/occupancy.png",
   "./assets/plates/front-base.png",

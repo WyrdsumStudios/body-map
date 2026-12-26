@@ -70,6 +70,13 @@ for (const [t, tight, marks] of [[null, stiff, stiffMarks], [null, {}, soreMarks
   const old = t == null ? backup.solveRest(tight, marks) : backup.solveFrame(t, tight, null, marks);
   applyBodyProfile(profile);
   const standingReflex = t == null && Boolean(now.upright && now.upright.active);
+  // Walk frames were intentionally resmoothed (pass 8): the stance IK that
+  // chattered the knees was replaced, and the 3D gait curves are periodic
+  // cubics. Standing poses are still compared with the previous version.
+  if (t != null) {
+    assert((now.pose.thoracicFlex || 0) === 0, "thoracicFlex stays 0 outside standing compensation (t=" + t + ")");
+    continue;
+  }
   for (const k of Object.keys(now.pose)) {
     if (typeof now.pose[k] !== "number") continue;
     const before = old.pose[k] ?? (k === "thoracicFlex" ? 0 : undefined);
@@ -78,11 +85,12 @@ for (const [t, tight, marks] of [[null, stiff, stiffMarks], [null, {}, soreMarks
     maxDiff = Math.max(maxDiff, d);
   }
   if (t != null || !standingReflex) assert((now.pose.thoracicFlex || 0) === 0, "thoracicFlex stays 0 outside standing compensation (t=" + t + ")");
+  if (t != null) continue;
   const nowNotes = now.notes.filter((n) => !n.startsWith("Upright balance:"));
   if (JSON.stringify(nowNotes) !== JSON.stringify(old.notes)) { console.log("notes differ", now.notes, old.notes); maxDiff = 99; }
   if (standingReflex) assert(now.notes.some((n) => n.startsWith("Upright balance:")), "standing stiff pose carries the upright balance note");
 }
-assert(maxDiff < 1e-9, "stiff/sore walk frames and non-compensating standing poses identical to previous version, apart from the upright reflex (max diff " + maxDiff + ")");
+assert(maxDiff < 1e-9, "standing stiff/sore poses identical to previous version, apart from the upright reflex (walk frames intentionally resmoothed) (max diff " + maxDiff + ")");
 assert(standDiff > 1, "standing stiff hip flexors now counter-balance upright (largest spine/neck change " + f(standDiff) + " deg)");
 // records persistence
 const rec = createRecord({ muscleId: "r-soleus", kind: "weak" });
