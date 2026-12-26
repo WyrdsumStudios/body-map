@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=25";
-import { solveFrame, solveRest } from "./solver.js?v=25";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=25";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=26";
+import { solveFrame, solveRest } from "./solver.js?v=26";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=26";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -283,15 +283,14 @@ function bindControls() {
     if (!button || !state.selected) return;
     setMark(state.selected, button.dataset.mark);
   });
-  detailHost.addEventListener("input", (event) => {
-    if (event.target.id !== "tightness" || !state.selected) return;
-    state.tightness[state.selected] = Number(event.target.value) / 100;
-    const read = document.getElementById("tight-readout");
-    if (read) read.textContent = `${event.target.value}%`;
-    persist();
-    syncBody();
-    renderNote();
+  detailHost.addEventListener("input", onDetailInput);
+  // The same detail controls also appear inline under a tapped row in the muscle list.
+  listHost.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-mark]");
+    if (!button || !state.selected) return;
+    setMark(state.selected, button.dataset.mark);
   });
+  listHost.addEventListener("input", onDetailInput);
   listToggle.addEventListener("click", () => {
     state.listOpen = !state.listOpen;
     renderList();
@@ -756,6 +755,17 @@ function setMark(id, kind) {
   else if (state.walk && state.view === "side") applyFrame();
 }
 
+function onDetailInput(event) {
+  const slider = event.target;
+  if (!slider.matches("[data-tightness-slider]") || !state.selected) return;
+  state.tightness[state.selected] = Number(slider.value) / 100;
+  const read = slider.parentElement ? slider.parentElement.querySelector("[data-tight-readout]") : null;
+  if (read) read.textContent = slider.value + "%";
+  persist();
+  if (state.surface === "body") syncBody();
+  renderNote();
+}
+
 function renderNote() {
   const note = document.getElementById("walk-note");
   const onBody = state.surface === "body";
@@ -831,16 +841,13 @@ function resolvedId(id) {
 function select(id) {
   const muscle = muscleById(id);
   if (!muscle) return;
-  state.selected = id;
-  if (state.layer !== "muscles") {
-    state.layer = "muscles";
-    persist();
-    render();
-    return;
-  }
+  // Tapping the muscle that is already open collapses it and clears the highlight.
+  state.selected = state.selected === id ? null : id;
+  // Stay on whichever layer (Muscles or Base body) and camera the user chose.
   paintSelection();
   renderDetail();
   renderList();
+  if (state.surface === "body") syncBody();
 }
 
 function paintSelection() {

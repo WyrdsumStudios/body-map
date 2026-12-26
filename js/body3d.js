@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=25";
+import { idlePose } from "./solver.js?v=26";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -22,6 +22,13 @@ const SORE_COLOR = new THREE.Color("#e88c44");
 const SORE_GLOW = new THREE.Color("#ffb660");
 const WORK_GLOW = new THREE.Color("#f29d8d");
 const FLOOR = 0.012;
+// Selection highlight: a luminous teal that no muscle pastel, Stiff crimson,
+// or Sore amber uses, so the picked muscle reads at a glance in either layer.
+const SELECT_FILL = new THREE.Color("#1fd8c6");
+const SELECT_CORE = new THREE.Color("#b8fff4");
+const SELECT_RIM = new THREE.Color("#ffffff");
+const SELECT_HALO = new THREE.Color("#19d3c2");
+const BASE_SKIN = new THREE.Color("#f6eae0");
 
 const PRESETS = {
   three: new THREE.Vector3(1.7, 0.95, 3.35),
@@ -44,6 +51,8 @@ let baseColors = [];
 let fibre = new Float32Array();
 let edge = new Float32Array();
 let coverage = new Float32Array();
+let adjacency = null;
+let selectionHalo = null;
 let elapsed = 0;
 let basePositions = null;
 let baseFrames = null;
@@ -225,7 +234,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=25");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=26");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -245,6 +254,7 @@ async function loadMesh() {
   edge = regions.edge;
   coverage = regions.coverage;
   coverage = regions.coverage;
+  adjacency = buildAdjacency(mesh.geometry);
   const colors = new Float32Array(positions.count * 3);
   mesh.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   basePositions = new Float32Array(mesh.geometry.attributes.position.array);
@@ -632,23 +642,123 @@ function regionColor(id, border, along) {
   return color;
 }
 
+function isSelectedRegion(id) {
+  const selected = look.selected;
+  if (!selected || !id) return false;
+  if (selected === id) return true;
+  // A selection without a side lights both sides.
+  if (!/^[rl]-/.test(selected)) return id.replace(/^[rl]-/, "") === selected.replace(/^[rl]-/, "");
+  return false;
+}
+
+/** Dark rim where the picked muscle meets its neighbours, for a crisp outline. */
+function selectionRim(i) {
+  const e = edge[i] || 0;
+  if (e <= 0.3) return 0;
+  const t = Math.min(1, (e - 0.3) / 0.5);
+  return t * t * (3 - 2 * t);
+}
+
+function muscleSelectionColor(base, i, pulse, marked) {
+  if (!marked) {
+    // Unmarked: a solid luminous teal fill, brightening gently with the pulse.
+    const out = SELECT_FILL.clone().lerp(SELECT_CORE, 0.1 + 0.28 * pulse);
+    out.lerp(SELECT_RIM, selectionRim(i) * 0.35);
+    return out;
+  }
+  return markedSelectionColor(base, i, pulse);
+}
+
+function baseSelectionColor(i, pulse, marked, stateColor) {
+  if (marked && stateColor) return markedSelectionColor(stateColor, i, pulse);
+  const out = SELECT_FILL.clone().lerp(SELECT_CORE, 0.1 + 0.28 * pulse);
+  out.lerp(SELECT_RIM, selectionRim(i) * 0.25);
+  return out;
+}
+
+/**
+ * Stiff/Sore muscle that is also picked: the muscle keeps its state colour
+ * (lightly cooled and brightened), and the glowing outline drawn just outside
+ * it marks the selection, so both read.
+ */
+function markedSelectionColor(stateColor, i, pulse) {
+  const out = stateColor.clone().lerp(SELECT_FILL, 0.18 + 0.1 * pulse);
+  out.lerp(SELECT_CORE, 0.06 + 0.1 * pulse);
+  return out;
+}
+
+function buildAdjacency(geometry) {
+  const count = geometry.attributes.position.count;
+  const idx = geometry.index.array;
+  const sets = Array.from({ length: count }, () => new Set());
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+    sets[a].add(b).add(c);
+    sets[b].add(a).add(c);
+    sets[c].add(a).add(b);
+  }
+  return sets.map((set) => Uint32Array.from(set));
+}
+
+/**
+ * Vertices just outside the picked muscle (one and two edges away), used to
+ * draw a clean glowing outline around it. Recomputed when the selection changes.
+ */
+let haloKey = null;
+function updateSelectionHalo() {
+  const key = look.selected || "";
+  if (key === haloKey && selectionHalo) return;
+  haloKey = key;
+  const count = regionIds.length;
+  selectionHalo = new Uint8Array(count);
+  if (!key || !adjacency) return;
+  const inside = (i) => isSelectedRegion(regionIds[i]);
+  const frontier = [];
+  for (let i = 0; i < count; i += 1) {
+    if (inside(i)) continue;
+    if (adjacency[i].some(inside)) {
+      selectionHalo[i] = 1;
+      frontier.push(i);
+    }
+  }
+  for (const i of frontier) {
+    for (const j of adjacency[i]) {
+      if (!inside(j) && !selectionHalo[j]) selectionHalo[j] = 2;
+    }
+  }
+}
+
 function paintColors(pulse) {
   const colors = mesh.geometry.attributes.color;
   const muscles = look.layer === "muscles";
-  if (mesh.material.vertexColors !== muscles) {
-    mesh.material = skinMaterial(muscles);
+  // Base body normally draws a plain skin material. While a muscle is picked,
+  // switch it to vertex colours so that muscle can light up on the skin too.
+  const useVertex = muscles || Boolean(look.selected);
+  if (mesh.material.vertexColors !== useVertex) {
+    mesh.material = skinMaterial(useVertex);
   }
+  const selectPulse = look.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(elapsed * 4.2);
+  updateSelectionHalo();
   const breathPulse = look.reducedMotion ? 0 : (0.5 + 0.5 * Math.sin(elapsed * 3.8));
   for (let i = 0; i < regionIds.length; i += 1) {
     const id = regionIds[i];
-    let color = CREAM;
-    if (muscles && id) {
+    let color = muscles ? CREAM : BASE_SKIN;
+    const selected = Boolean(id) && isSelectedRegion(id);
+    if (!muscles && selected) {
+      const mark = look.marks?.[id];
+      const tight = Number(look.tightness?.[id]) || 0;
+      const isSore = mark?.kind === "sore";
+      const isStiff = mark?.kind === "stiff" || (!isSore && tight > 0.05);
+      let stateColor = null;
+      if (isSore) stateColor = BASE_SKIN.clone().lerp(SORE_COLOR, 0.7);
+      else if (isStiff) stateColor = BASE_SKIN.clone().lerp(STIFF_COLOR, Math.min(0.8, 0.4 + tight * 0.4));
+      color = baseSelectionColor(i, selectPulse, isSore || isStiff, stateColor);
+    } else if (muscles && id) {
       const cov = coverage[i] ?? 1;
       const tight = Number(look.tightness?.[id]) || 0;
       const mark = look.marks?.[id];
       const isSore = mark?.kind === "sore";
       const isStiff = mark?.kind === "stiff" || (!isSore && tight > 0.05);
-      const selected = look.selected === id;
       const guardLoad = guarding[id] || 0;
       const liveTension = tensions[id] || 0;
       const workLoad = look.walking ? (activity[id] || 0) : 0;
@@ -672,12 +782,15 @@ function paintColors(pulse) {
           const strainMix = Math.min(0.5, (workLoad - 0.16) * (0.48 + 0.18 * pulse));
           reg.lerp(WORK_GLOW, strainMix);
         }
-        if (selected) {
-          reg.lerp(isSore ? SORE_GLOW : BLUSH, 0.32);
-        }
         const blend = Math.max(cov, hasHighlight ? Math.min(1, cov + 0.38) : 0);
         color = CREAM.clone().lerp(reg, blend);
+        if (selected) color = muscleSelectionColor(color, i, selectPulse, isSore || isStiff);
       }
+    }
+    if (look.selected && selectionHalo && selectionHalo[i]) {
+      if (selectionHalo[i] !== 1) continue;
+      const ring = 0.95;
+      color = color.clone().lerp(SELECT_HALO, ring * (0.78 + 0.22 * selectPulse));
     }
     colors.setXYZ(i, color.r, color.g, color.b);
   }
