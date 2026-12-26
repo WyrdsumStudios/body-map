@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { clampStrength, createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=31";
-import { solveFrame, solveRest } from "./solver.js?v=31";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=31";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyModel, setBodyPose } from "./body3d.js?v=32";
+import { solveFrame, solveRest } from "./solver.js?v=32";
+import { BASE_PROFILE, MALE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=32";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -35,7 +35,15 @@ const state = {
   records: [],
   tightness: {},
   debug: false,
+  body: "female",
 };
+
+// Each body model keeps its own measurements, so editing one never
+// overwrites the other. The female profile keeps its original storage key.
+const SHAPE_STORE = { female: "body-map-shape", male: "body-map-shape-male" };
+const SHAPE_FILE = { female: "data/body-profile.json", male: "data/body-profile-male.json" };
+const profiles = { female: null, male: null };
+const profileFiles = { female: null, male: null };
 
 let appliedCamera = null;
 let lastPose = null;
@@ -61,62 +69,91 @@ bindServiceWorker();
 checkModel();
 loadPuppet();
 mountBody(bodyHost, (id) => select(id));
+if (state.body === "male") setBodyModel("male");
 loadShape();
 render();
+
+function readSavedProfile(kind) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SHAPE_STORE[kind]) || "null");
+    if (saved && typeof saved === "object") {
+      if (saved.biacromialCm == null && saved.shoulderWidth != null) saved.biacromialCm = saved.shoulderWidth;
+      return saved;
+    }
+  } catch {
+    /* private mode */
+  }
+  return null;
+}
+
+function defaultProfile(kind) {
+  const base = kind === "male" ? MALE_PROFILE : BASE_PROFILE;
+  return { ...base, ...(profileFiles[kind] || {}) };
+}
+
+function currentProfile(kind) {
+  const saved = readSavedProfile(kind);
+  if (saved) return { ...defaultProfile(kind), ...saved };
+  return profiles[kind] ? { ...profiles[kind] } : defaultProfile(kind);
+}
 
 function loadShape() {
   const panel = document.getElementById("body-shape");
   const params = new URLSearchParams(location.search);
   if (params.get("shape") === "1") panel.hidden = false;
-  const fields = document.getElementById("shape-fields");
-  let profile = { ...BASE_PROFILE };
-  try {
-    const saved = JSON.parse(localStorage.getItem("body-map-shape") || "null");
-    if (saved) {
-      if (saved.biacromialCm == null && saved.shoulderWidth != null) saved.biacromialCm = saved.shoulderWidth;
-      profile = { ...profile, ...saved };
-    }
-  } catch {
-    /* private mode */
-  }
-  fetch("data/body-profile.json")
-    .then((response) => response.json())
-    .then((file) => {
-      if (!localStorage.getItem("body-map-shape")) profile = { ...BASE_PROFILE, ...file };
-    })
-    .catch(() => {})
-    .finally(() => {
-      buildShape(fields, profile);
-      applyBodyShape(profile);
-      syncBody();
-    });
+  Promise.all(
+    ["female", "male"].map((kind) =>
+      fetch(SHAPE_FILE[kind])
+        .then((response) => response.json())
+        .then((file) => {
+          profileFiles[kind] = file;
+        })
+        .catch(() => {}),
+    ),
+  ).finally(() => {
+    profiles.female = currentProfile("female");
+    profiles.male = currentProfile("male");
+    showShapeFor(state.body);
+  });
 }
 
-function buildShape(fields, profile) {
+function showShapeFor(kind) {
+  const profile = profiles[kind] || defaultProfile(kind);
+  profiles[kind] = profile;
+  buildShape(document.getElementById("shape-fields"), profile, kind);
+  applyBodyShape(profile);
+  syncBody();
+}
+
+function buildShape(fields, profile, kind = state.body) {
   fields.replaceChildren();
+  const fallback = kind === "male" ? MALE_PROFILE : BASE_PROFILE;
   for (const [key, label, min, max, step] of SHAPE_FIELDS) {
     const row = document.createElement("label");
     row.className = "shape-row";
     const name = document.createElement("span");
-    name.textContent = label;
+    // On the male figure the chest measurements read as chest, not bust.
+    name.textContent = kind === "male" && key === "bust" ? "Chest" : kind === "male" && key === "underbust" ? "Lower chest" : label;
     const input = document.createElement("input");
     input.type = "range";
     input.min = String(min);
     input.max = String(max);
     input.step = String(step);
-    input.value = String(profile[key] ?? BASE_PROFILE[key]);
+    input.value = String(profile[key] ?? fallback[key]);
     input.dataset.shape = key;
-    input.setAttribute("aria-label", label);
+    input.setAttribute("aria-label", name.textContent);
     const read = document.createElement("span");
     read.textContent = input.value;
     input.addEventListener("input", () => {
       read.textContent = input.value;
       const next = profileFromForm(document.getElementById("body-shape"), profile);
+      profiles[kind] = next;
       try {
-        localStorage.setItem("body-map-shape", JSON.stringify(next));
+        localStorage.setItem(SHAPE_STORE[kind], JSON.stringify(next));
       } catch {
         /* private mode */
       }
+      if (kind !== state.body) return;
       applyBodyShape(next);
       syncBody();
     });
@@ -183,6 +220,37 @@ function restore() {
     state.camera = params.get("camera");
   }
   if (params.get("debug") === "1") state.debug = true;
+  try {
+    const savedBody = localStorage.getItem("body-map-body");
+    if (savedBody === "male" || savedBody === "female") state.body = savedBody;
+  } catch {
+    /* private mode */
+  }
+  if (params.get("body") === "male" || params.get("body") === "female") state.body = params.get("body");
+}
+
+let bodySwap = 0;
+async function setBodyChoice(kind, updateUrl = true) {
+  if (kind !== "male" && kind !== "female") return;
+  state.body = kind;
+  try {
+    localStorage.setItem("body-map-body", kind);
+  } catch {
+    /* private mode */
+  }
+  if (updateUrl) {
+    const url = new URL(location.href);
+    if (kind === "male") url.searchParams.set("body", "male");
+    else if (url.searchParams.has("body")) url.searchParams.set("body", "female");
+    history.replaceState(history.state, "", url);
+  }
+  syncPressed("[data-body]", state.body, "body");
+  const ticket = ++bodySwap;
+  await setBodyModel(kind);
+  if (ticket !== bodySwap) return;
+  // Marks, tightness, layer, camera and walk/pause live in state, so the
+  // new mesh picks them up. Only the measurement profile follows the model.
+  showShapeFor(kind);
 }
 
 function tightnessPreset(kind) {
@@ -220,6 +288,11 @@ function bindControls() {
       }
       persist();
       render();
+    });
+  });
+  document.querySelectorAll("[data-body]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (button.dataset.body !== state.body) setBodyChoice(button.dataset.body);
     });
   });
   document.querySelectorAll("[data-layer]").forEach((button) => {
@@ -319,7 +392,7 @@ function bindControls() {
     panel.scrollIntoView({ block: "nearest" });
   });
   document.getElementById("shape-export").addEventListener("click", () => {
-    downloadProfile(profileFromForm(document.getElementById("body-shape")));
+    downloadProfile(profileFromForm(document.getElementById("body-shape"), profiles[state.body] || {}), state.body === "male" ? "body-profile-male.json" : "body-profile.json");
   });
   document.querySelectorAll("[data-close-credits]").forEach((node) => {
     node.addEventListener("click", () => {
@@ -334,6 +407,9 @@ function bindControls() {
 function render() {
   syncPressed("[data-surface]", state.surface, "surface");
   syncPressed("[data-layer]", state.layer, "layer");
+  syncPressed("[data-body]", state.body, "body");
+  const modelToggle = document.getElementById("body-model-toggle");
+  if (modelToggle) modelToggle.hidden = state.surface !== "body";
   syncPressed("[data-view]", state.surface === "body" ? state.camera : state.view, "view");
   syncPressed("[data-facing]", state.facing, "facing");
   const onBody = state.surface === "body";

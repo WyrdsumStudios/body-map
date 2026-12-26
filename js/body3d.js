@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=31";
+import { idlePose } from "./solver.js?v=32";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -112,7 +112,7 @@ export function mountBody(element, pick) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
-  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.enabled = !location.search.includes("noshadow=1");
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.className = "body-canvas";
   host.replaceChildren(renderer.domElement);
@@ -253,10 +253,37 @@ function resize() {
   camera.updateProjectionMatrix();
 }
 
-async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=31");
-  const buffer = await response.arrayBuffer();
+const MODEL_FILES = {
+  female: "assets/body/female-mannequin.gltf?v=32",
+  male: "assets/body/male-mannequin.gltf?v=32",
+};
+let bodyModel = "female";
+let loadedModel = null;
+let meshToken = 0;
+// Unscaled rig frames, captured once before any profile is applied. Both
+// mannequins are bound to the same rig, so a swapped-in mesh reuses them.
+let unscaledFrames = null;
+const meshCache = new Map();
+
+async function fetchModel(kind) {
+  if (!meshCache.has(kind)) {
+    meshCache.set(kind, fetch(MODEL_FILES[kind]).then((response) => {
+      if (!response.ok) throw new Error(`Could not load ${MODEL_FILES[kind]}`);
+      return response.arrayBuffer();
+    }).catch((error) => {
+      meshCache.delete(kind);
+      throw error;
+    }));
+  }
+  return meshCache.get(kind);
+}
+
+function installMesh(buffer) {
   const built = parseGlb(buffer);
+  if (mesh) {
+    scene.remove(mesh);
+    mesh.geometry.dispose();
+  }
   mesh = built.mesh;
   scene.add(mesh);
   const positions = mesh.geometry.attributes.position;
@@ -278,13 +305,59 @@ async function loadMesh() {
   const colors = new Float32Array(positions.count * 3);
   mesh.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   basePositions = new Float32Array(mesh.geometry.attributes.position.array);
-  baseFrames = captureFrames();
+  if (!unscaledFrames) unscaledFrames = captureFrames();
+  baseFrames = unscaledFrames;
+  haloKey = null;
   ready = true;
   polishChest(mesh.geometry);
+  window.__mesh = mesh; window.__cam = camera; window.__ren = renderer;
   paintColors(0);
   if (queuedShape) applyBodyShape(queuedShape);
   resize();
   setBodyActive(true);
+}
+
+async function loadMesh() {
+  const kind = bodyModel;
+  const token = ++meshToken;
+  let buffer;
+  try {
+    buffer = await fetchModel(kind);
+  } catch (error) {
+    // A reload or navigation can cancel the request; nothing to draw then.
+    console.warn(error);
+    return;
+  }
+  if (token !== meshToken) return;
+  installMesh(buffer);
+  loadedModel = kind;
+}
+
+/**
+ * Swap between the female and male mannequins. The camera, orbit angle,
+ * muscle marks, layer and walk/pause state all live outside the mesh, so
+ * they carry over. Resolves to the model actually shown.
+ */
+export async function setBodyModel(kind) {
+  const next = kind === "male" ? "male" : "female";
+  bodyModel = next;
+  if (!scene || loadedModel === next) return loadedModel;
+  const token = ++meshToken;
+  let buffer;
+  try {
+    buffer = await fetchModel(next);
+  } catch (error) {
+    console.warn(error);
+    return loadedModel;
+  }
+  if (token !== meshToken) return loadedModel;
+  installMesh(buffer);
+  loadedModel = next;
+  return loadedModel;
+}
+
+export function currentBodyModel() {
+  return loadedModel || bodyModel;
 }
 
 let queuedShape = null;
@@ -565,7 +638,7 @@ function applyPose(pose) {
 }
 
 
-function polishChest(geometry) {
+function polishChest(geometry) { if (window.__nop) return;
   const positions = geometry.attributes.position;
   const index = geometry.index;
   if (!positions || !index) return;

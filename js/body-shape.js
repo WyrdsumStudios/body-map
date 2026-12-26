@@ -28,6 +28,23 @@ export const BASE_PROFILE = {
   fat: 50,
 };
 
+// Default male measurements (data/body-profile-male.json): the male
+// mannequin's own proportions, scaled from its 168 cm mesh to 180 cm.
+export const MALE_PROFILE = {
+  height: 180,
+  biacromialCm: 35.4,
+  bust: 97.5,
+  underbust: 75,
+  waist: 75,
+  hips: 99.6,
+  thigh: 60,
+  calf: 37.9,
+  upperArm: 33.2,
+  inseam: 75,
+  legLength: 93.2,
+  fat: 50,
+};
+
 export const SHAPE_FIELDS = [
   ["height", "Height", 150, 185, 0.5],
   ["biacromialCm", "Shoulders", 32, 48, 0.5],
@@ -93,7 +110,7 @@ export function shapeScales(profile) {
     thoracic: torso,
     cervical: torso,
     skull: height,
-    clavicle: 1 + (shoulder - 1) * 0.65,
+    clavicle: 1 + (shoulder - 1) * 0.08,
     humerus: height,
     forearm: height,
     hand: height,
@@ -104,7 +121,10 @@ export function shapeScales(profile) {
   };
   // Shoulder width moves the shoulder joints out. Hip circumference is a
   // girth, so it does not also push the hip joints apart.
-  const shoulderBlend = 1 + (shoulder - 1) * 0.65;
+  // biacromial 40 vs the mesh's 33 used to push the shoulders well past the
+  // ribcage and open a gap under the arms. Keep most of the measured width,
+  // but do not stretch the shoulder joints that far out.
+  const shoulderBlend = 1 + (shoulder - 1) * 0.08;
   const width = {
     clavicle: shoulderBlend,
     humerus: shoulderBlend,
@@ -121,12 +141,12 @@ export function profileFromForm(root, base = {}) {
   return profile;
 }
 
-export function downloadProfile(profile) {
+export function downloadProfile(profile, filename = "body-profile.json") {
   const text = `${JSON.stringify({ units: "cm", note: "Measured centimetres for Body Map.", ...profile }, null, 2)}\n`;
   const blob = new Blob([text], { type: "application/json" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = "body-profile.json";
+  link.download = filename;
   link.click();
   URL.revokeObjectURL(link.href);
   if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
