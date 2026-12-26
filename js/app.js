@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { clampStrength, createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=27";
-import { solveFrame, solveRest } from "./solver.js?v=27";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=27";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=28";
+import { solveFrame, solveRest } from "./solver.js?v=28";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=28";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -880,6 +880,12 @@ function paintSelection() {
   });
 }
 
+/** How hard this muscle is working to hold the upright standing posture, 0..1. */
+function compensationFor(id) {
+  if (state.surface !== "body" || state.walk || !bodyResult) return 0;
+  return Number(bodyResult.compensation?.[id]) || 0;
+}
+
 function muscleDetailMarkup(muscle) {
   const move = moveLine(muscle);
   const mark = markStates()[muscle.id];
@@ -889,6 +895,7 @@ function muscleDetailMarkup(muscle) {
     <h2>${escapeHtml(muscle.name)}</h2>
     <p class="action">${escapeHtml(muscle.action)}</p>
     ${move ? `<p class="move">${escapeHtml(move)}</p>` : ""}
+    ${compensationFor(muscle.id) > 0.05 ? `<p class="comp-readout">Compensating: working ${Math.round(compensationFor(muscle.id) * 100)}% to keep you upright</p>` : ""}
     <div class="mark-row" role="group" aria-label="How this muscle feels">
       <button type="button" data-mark="stiff" aria-pressed="${mark && mark.kind === "stiff" ? "true" : "false"}">Stiff</button>
       <button type="button" data-mark="sore" aria-pressed="${mark && mark.kind === "sore" ? "true" : "false"}">Sore</button>
@@ -969,7 +976,9 @@ function renderList() {
       else if (m?.kind === "sore") button.classList.add("is-sore");
       else if (m?.kind === "weak") button.classList.add("is-weak");
       button.dataset.id = muscle.id;
-      button.innerHTML = `<span>${escapeHtml(muscle.name)}</span><span class="chip-side">${sideLabel(muscle.side).slice(0, 1)}</span>`;
+      const comp = compensationFor(muscle.id);
+      if (comp > 0.05) button.classList.add("is-compensating");
+      button.innerHTML = `<span>${escapeHtml(muscle.name)}</span>${comp > 0.05 ? `<span class="comp-pill" title="Working overtime to keep you upright">Compensating ${Math.round(comp * 100)}%</span>` : ""}<span class="chip-side">${sideLabel(muscle.side).slice(0, 1)}</span>`;
       button.addEventListener("click", () => select(muscle.id));
       block.appendChild(button);
       if (muscle.id === state.selected) {

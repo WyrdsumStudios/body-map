@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=27";
+import { idlePose } from "./solver.js?v=28";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -23,6 +23,10 @@ const SORE_GLOW = new THREE.Color("#ffb660");
 // Weak: a cool slate blue / indigo, distinct from Stiff crimson, Sore amber, and selected teal.
 const WEAK_COLOR = new THREE.Color("#4a78c2");
 const WORK_GLOW = new THREE.Color("#f29d8d");
+// Soft warm gold for muscles compensating to keep standing posture upright.
+// Kept yellower than Sore amber and Walk's peach strain glow.
+const COMP_GLOW = new THREE.Color("#f2c230");
+const COMP_GLOW_BASE = new THREE.Color("#e8b923");
 const FLOOR = 0.012;
 // Selection highlight: a luminous teal that no muscle pastel, Stiff crimson,
 // or Sore amber uses, so the picked muscle reads at a glance in either layer.
@@ -77,6 +81,8 @@ let currentPose = null;
 let tensions = {};
 let guarding = {};
 let activity = {};
+// Standing righting reflex: muscles working overtime to hold the body upright.
+let compensation = {};
 let blame = {};
 let cameraPreset = "three";
 let cameraFrom = new THREE.Vector3();
@@ -207,6 +213,7 @@ export function setBodyPose(result) {
   tensions = result.tensions || {};
   guarding = result.guarding || {};
   activity = result.activity || {};
+  compensation = result.compensation || {};
   blame = result.blame || {};
 }
 
@@ -236,7 +243,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=27");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=28");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -744,7 +751,8 @@ function paintColors(pulse) {
   // Base body normally draws a plain skin material. While a muscle is picked,
   // switch it to vertex colours so that muscle can light up on the skin too.
   const anyMarked = Object.values(look.marks || {}).some((mark) => mark && mark.kind);
-  const useVertex = muscles || Boolean(look.selected) || anyMarked;
+  const anyComp = !look.walking && Object.values(compensation).some((v) => v > 0.05);
+  const useVertex = muscles || Boolean(look.selected) || anyMarked || anyComp;
   if (mesh.material.vertexColors !== useVertex) {
     mesh.material = skinMaterial(useVertex);
   }
@@ -755,7 +763,12 @@ function paintColors(pulse) {
     const id = regionIds[i];
     let color = muscles ? CREAM : BASE_SKIN;
     const selected = Boolean(id) && isSelectedRegion(id);
-    if (!muscles && id && !selected && look.marks?.[id]?.kind === "weak") {
+    const compLoad = !look.walking && id ? (compensation[id] || 0) : 0;
+    if (!muscles && id && !selected && compLoad > 0.05 && !look.marks?.[id]?.kind && !(Number(look.tightness?.[id]) > 0.05)) {
+      // Base body: soft gold glow on unmarked muscles holding the upright posture
+      const cov = coverage[i] ?? 1;
+      color = BASE_SKIN.clone().lerp(COMP_GLOW_BASE, Math.min(0.78, 0.32 + compLoad * 0.62) * Math.max(cov, 0.6));
+    } else if (!muscles && id && !selected && look.marks?.[id]?.kind === "weak") {
       const weakness = weaknessLevel(look.marks[id]);
       const cov = coverage[i] ?? 1;
       color = BASE_SKIN.clone().lerp(WEAK_COLOR, (0.42 + 0.4 * weakness) * Math.max(cov, 0.55));
@@ -780,7 +793,7 @@ function paintColors(pulse) {
       const guardLoad = guarding[id] || 0;
       const liveTension = tensions[id] || 0;
       const workLoad = look.walking ? (activity[id] || 0) : 0;
-      const hasHighlight = isSore || isStiff || isWeak || selected || workLoad > 0.16 || guardLoad > 0.05;
+      const hasHighlight = isSore || isStiff || isWeak || selected || workLoad > 0.16 || guardLoad > 0.05 || compLoad > 0.05;
 
       if (cov > 0.02 || hasHighlight) {
         const reg = regionColor(id, edge[i] || 0, fibre[i] || 0);
@@ -799,6 +812,10 @@ function paintColors(pulse) {
           // Deep crimson/rose for Stiff, pulsing brighter at peak tension
           const stiffMix = Math.min(0.84, 0.34 + tight * 0.38 + liveTension * (0.14 + 0.14 * pulse));
           reg.lerp(STIFF_COLOR, stiffMix);
+        } else if (compLoad > 0.05) {
+          // Soft warm gold: this muscle is working overtime to keep standing upright
+          const compMix = Math.min(0.86, 0.42 + compLoad * 0.58 + 0.05 * breathPulse);
+          reg.lerp(COMP_GLOW, compMix);
         } else if (workLoad > 0.16) {
           // Live mid-movement strain glow on unmarked working muscles during Walk
           const strainMix = Math.min(0.5, (workLoad - 0.16) * (0.48 + 0.18 * pulse));

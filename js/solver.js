@@ -17,7 +17,7 @@
  * easy stride stays on the walk curves.
  */
 
-import { poseWorldPublic, prepareRig, solePoint, standingPose } from "./fk.js";
+import { poseWorldPublic, prepareRig, quatRot, solePoint, standingPose } from "./fk.js";
 import { JOINTS, walkPose } from "./model.js";
 import { muscleById } from "./muscles.js";
 import { evaluateMuscles, lengthSlope } from "./muscle-model.js";
@@ -215,6 +215,152 @@ function weakCompensations(pose, marks) {
       romFor("lumbarFlex").min, romFor("lumbarFlex").max);
   }
 }
+
+
+const THORACIC_ROM = { min: -20, max: 45 };
+
+/** Forward pitch of a bone's long axis, degrees. Positive leans toward the front. */
+function bonePitch(world, name) {
+  const up = quatRot(world[name].quat, [0, 1, 0]);
+  return (Math.atan2(up[2], up[1]) * 180) / Math.PI;
+}
+
+function sagittalMetrics(pose) {
+  const world = poseWorldPublic(pose);
+  // The pelvis does not slide forward or back in standing, while the feet
+  // swing forward when the hips flex, so the pelvis is the balance reference.
+  const baseZ = world.pelvis.pos[2];
+  return {
+    thoracicPitch: bonePitch(world, "thoracic"),
+    skullPitch: bonePitch(world, "skull"),
+    headAhead: world.skull.pos[2] - baseZ,
+    chestAhead: world.cervical.pos[2] - baseZ,
+  };
+}
+
+function restStandingPose() {
+  const pose = standingPose();
+  const trunk = restTrunk();
+  pose.pelvisTilt = trunk.pelvisTilt;
+  pose.lumbarFlex = trunk.lumbarFlex;
+  pose.cervicalFlex = trunk.cervicalFlex;
+  pose["shoulderFlex.R"] = trunk.shoulderFlex;
+  pose["shoulderFlex.L"] = trunk.shoulderFlex;
+  pose["shoulderAbd.R"] = trunk.shoulderAbd;
+  pose["shoulderAbd.L"] = trunk.shoulderAbd;
+  pose["elbow.R"] = 12;
+  pose["elbow.L"] = 12;
+  pose.thoracicFlex = 0;
+  return pose;
+}
+
+/**
+ * Standing righting reflex.
+ *
+ * When the pelvis tips forward, the spine above it would tip forward too,
+ * like a diving board. A standing person instead stacks an S-curve on top:
+ * the lower back arches back over the pelvis (lower ribs flare), the upper
+ * back rounds forward a little, and the neck and head tilt back so the eyes
+ * stay level and the head stays over the feet.
+ *
+ * Only the extra forward lean beyond her resting posture is corrected, so
+ * neutral standing is untouched. Returns how much correcting happened.
+ */
+function uprightCompensation(pose) {
+  pose.thoracicFlex = pose.thoracicFlex || 0;
+  const restPose = restStandingPose();
+  const rest = sagittalMetrics(restPose);
+  const before = sagittalMetrics(pose);
+  const extraTilt = (pose.pelvisTilt || 0) - (restPose.pelvisTilt || 0);
+  const forwardLean = before.thoracicPitch - rest.thoracicPitch;
+  const idle = { active: false, amount: 0, extraTilt, lumbarArch: 0, thoracicRound: 0, neckBack: 0, before, after: before, rest };
+  // Needs a pelvis that tipped forward and a trunk that is leaning forward with it.
+  if (extraTilt < 1.2 || forwardLean < 1.2) return idle;
+
+  const start = { lumbarFlex: pose.lumbarFlex || 0, cervicalFlex: pose.cervicalFlex || 0, headNod: pose.headNod || 0 };
+  // Upper back rounds forward a little: about a third of the extra tilt, up to 5°.
+  const round = Math.min(5, forwardLean * 0.32);
+  pose.thoracicFlex = clamp(round, THORACIC_ROM.min, THORACIC_ROM.max);
+
+  const lumbarRoom = romFor("lumbarFlex");
+  const setLumbar = (value) => { pose.lumbarFlex = clamp(value, lumbarRoom.min, lumbarRoom.max); };
+  // Leave the upper chest leaning forward a little (the rounded upper back),
+  // so the neck has to tilt back to keep the eyes level.
+  const chestLead = Math.min(3.2, pose.thoracicFlex * 0.6);
+  // 1° of lumbar extension takes about 1° off the thoracic pitch.
+  setLumbar(start.lumbarFlex - (forwardLean + pose.thoracicFlex - chestLead));
+  for (let i = 0; i < 4; i += 1) {
+    const err = sagittalMetrics(pose).thoracicPitch - (rest.thoracicPitch + chestLead);
+    if (Math.abs(err) < 0.05) break;
+    setLumbar(pose.lumbarFlex - err);
+  }
+  // Head stacking is done by the pitch target above: bringing the chest back
+  // over the pelvis carries the head back with it. Pulling the head all the
+  // way to its resting spot would straighten the upper back and neck again.
+
+  // Neck and head tilt back so the gaze returns to its resting level.
+  const levelHead = () => {
+    for (let i = 0; i < 4; i += 1) {
+      const err = sagittalMetrics(pose).skullPitch - rest.skullPitch;
+      if (Math.abs(err) < 0.05) break;
+      const cervRoom = romFor("cervicalFlex");
+      const nodRoom = romFor("headNod");
+      pose.cervicalFlex = clamp((pose.cervicalFlex || 0) - err * 0.65, cervRoom.min, cervRoom.max);
+      pose.headNod = clamp((pose.headNod || 0) - err * 0.35, nodRoom.min, nodRoom.max);
+    }
+  };
+  levelHead();
+  // Re-check stacking once the head has tilted back, then level again.
+  // If the head still sits well ahead of its resting place over the pelvis,
+  // arch a little more, but keep the slight chest lead so the S-curve stays.
+  for (let i = 0; i < 3; i += 1) {
+    const ahead = sagittalMetrics(pose).headAhead - rest.headAhead;
+    if (ahead < 0.03) break;
+    const next = clamp(pose.lumbarFlex - clamp((ahead - 0.025) * 110, 0, 1.5), lumbarRoom.min, lumbarRoom.max);
+    if (Math.abs(next - pose.lumbarFlex) < 1e-4) break;
+    pose.lumbarFlex = next;
+    levelHead();
+  }
+
+  // The reflex never bends the lower back forward past where the muscles left it.
+  if (pose.lumbarFlex > start.lumbarFlex) {
+    pose.lumbarFlex = start.lumbarFlex;
+    levelHead();
+  }
+  const after = sagittalMetrics(pose);
+  const lumbarArch = start.lumbarFlex - (pose.lumbarFlex || 0);
+  const neckBack = (start.cervicalFlex - (pose.cervicalFlex || 0)) + (start.headNod - (pose.headNod || 0));
+  const amount = clamp(forwardLean / 12, 0, 1);
+  return {
+    active: lumbarArch > 0.8 || neckBack > 0.8,
+    amount,
+    extraTilt,
+    lumbarArch,
+    thoracicRound: pose.thoracicFlex,
+    neckBack,
+    before,
+    after,
+    rest,
+  };
+}
+
+/** Muscles working overtime to hold the upright S-curve, 0..1 each. */
+function compensationLoads(upright) {
+  const loads = {};
+  if (!upright || !upright.active) return loads;
+  const erector = clamp(0.18 + upright.lumbarArch * 0.035, 0, 0.72);
+  const neck = clamp(0.14 + Math.max(0, upright.neckBack) * 0.04, 0, 0.62);
+  for (const side of ["r", "l"]) {
+    if (upright.lumbarArch > 0.8) loads[side + "-erector-spinae"] = erector;
+    if (upright.neckBack > 0.45) {
+      loads[side + "-suboccipitals"] = neck;
+      loads[side + "-upper-trapezius"] = neck * 0.8;
+    }
+  }
+  return loads;
+}
+
+const UPRIGHT_NOTE = "Upright balance: lower back arches and ribs flare to keep you upright over your pelvis, while the upper back rounds a little and the neck counter-tilts so your eyes stay level (erector spinae and neck extensors working overtime).";
 
 function dofKeys() {
   return prepareRig().applications.map((app) => app.key);
@@ -444,6 +590,8 @@ export function solveRest(tightness = {}, marks = {}) {
   target["elbow.L"] = 12;
   const { pose, blame } = balance(target, tightness, marks);
   weakCompensations(pose, marks);
+  const upright = uprightCompensation(pose);
+  const compensation = compensationLoads(upright);
   const preferred = { ...pose };
   pose.pelvisY = standingPelvisY();
   // Keep standing feet naturally flat and level on the floor
@@ -463,6 +611,7 @@ export function solveRest(tightness = {}, marks = {}) {
     guarding[muscle.id] = muscle.guardLoad;
     activity[muscle.id] = Math.max(muscle.stretchLoad * 0.65, muscle.guardLoad, Math.min(1, muscle.stiffForce / 42));
   }
+  const notes = describe(pose, target, blame, tightness, marks, upright);
   return {
     t: 0,
     pose,
@@ -471,6 +620,8 @@ export function solveRest(tightness = {}, marks = {}) {
     tensions,
     guarding,
     activity,
+    compensation,
+    upright,
     muscles,
     pelvisY: pose.pelvisY,
     standPelvisY: standingPelvisY(),
@@ -478,7 +629,7 @@ export function solveRest(tightness = {}, marks = {}) {
     hips: { R: pose["hipFlex.R"], L: pose["hipFlex.L"] },
     ankles: { R: pose["ankle.R"], L: pose["ankle.L"] },
     soles: { R: solePoint(world, "R"), L: solePoint(world, "L") },
-    notes: describe(pose, target, blame, tightness, marks),
+    notes,
   };
 }
 
@@ -559,7 +710,7 @@ export function solveFrame(t, tightness = {}, prev = null, marks = {}) {
   };
 }
 
-function describe(pose, target, blame, tightness, marks = {}) {
+function describe(pose, target, blame, tightness, marks = {}, upright = null) {
   const lines = [];
   const used = new Set();
   const add = (dof, stiffText, soreText) => {
@@ -703,7 +854,9 @@ function describe(pose, target, blame, tightness, marks = {}) {
       (name) => `Pelvis: left hip compensates upward. Sore ${name} is guarding the side.`,
     );
   }
-  if (target.lumbarFlex - pose.lumbarFlex > 3.0) {
+  // When the righting reflex arched the lower back, the arch is the
+  // compensation, not a muscle leaning the trunk back.
+  if (target.lumbarFlex - pose.lumbarFlex > 3.0 && !(upright && upright.active)) {
     add(
       "lumbarFlex",
       (name) => `Trunk: leans back. ${name} is holding the spine upright.`,
@@ -718,6 +871,7 @@ function describe(pose, target, blame, tightness, marks = {}) {
     );
   }
   lines.push(...weakNotes(pose, target, marks, blame));
+  if (upright && upright.active) lines.push(UPRIGHT_NOTE);
   return lines;
 }
 

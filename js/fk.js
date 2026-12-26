@@ -161,6 +161,34 @@ function pickApplications(bones, order) {
   return applications;
 }
 
+/**
+ * Small sagittal upper-back bend (thoracic flexion), used only by the
+ * standing righting reflex so the upper back can round a little while the
+ * lower back arches. Positive degrees bend the chest forward, like
+ * lumbarFlex. It is added here rather than in the generated rig, and no
+ * muscle pulls on it, so the solver leaves it at 0 unless the reflex sets it.
+ */
+function addThoracicFlex(bones, order, applications) {
+  if (applications.some((app) => app.key === "thoracicFlex")) return;
+  const dof = { key: "thoracicFlex", bone: "thoracic", probe: "cervical", expect: [0, 0, 1] };
+  const expect = norm(dof.expect);
+  let best = null;
+  for (const axis of ["x", "y", "z"]) {
+    for (const sign of [1, -1]) {
+      const trial = [...applications, { key: dof.key, bone: dof.bone, axis, sign }];
+      const rest = poseWorld(bones, order, trial, { pelvisY: bones.pelvis.translation[1] });
+      const movedPose = { pelvisY: bones.pelvis.translation[1], thoracicFlex: 8 };
+      const posed = poseWorld(bones, order, trial, movedPose);
+      const moved = sub(probePoint(posed, dof), probePoint(rest, dof));
+      const length = Math.hypot(moved[0], moved[1], moved[2]);
+      if (length < 1e-4) continue;
+      const score = dot(norm(moved), expect);
+      if (!best || score > best.score) best = { key: dof.key, bone: dof.bone, axis, sign, score, moved };
+    }
+  }
+  if (best) applications.push(best);
+}
+
 export function prepareRig() {
   if (prepared) return prepared;
   const bones = {};
@@ -170,6 +198,7 @@ export function prepareRig() {
     order.push(spec.name);
   }
   const applications = pickApplications(bones, order);
+  addThoracicFlex(bones, order, applications);
   prepared = {
     bones,
     order,
