@@ -3,9 +3,9 @@ import { GROUP_LABELS, GROUP_ORDER, moveLine, muscleById, MUSCLES, sideLabel } f
 import { limitedPose, walkPose } from "./model.js";
 import { clampStrength, createRecord, statesFromRecords } from "./records.js";
 import { changeLines, DEFAULT_STRIDE_MS, framePose, GROUND_Y, muscleWorking, trunkSway } from "./walk.js";
-import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=30";
-import { solveFrame, solveRest } from "./solver.js?v=30";
-import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=30";
+import { applyBodyShape, mountBody, setBodyActive, setBodyCamera, setBodyLook, setBodyPose } from "./body3d.js?v=31";
+import { solveFrame, solveRest } from "./solver.js?v=31";
+import { BASE_PROFILE, SHAPE_FIELDS, downloadProfile, profileFromForm } from "./body-shape.js?v=31";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -252,19 +252,27 @@ function bindControls() {
   });
   document.getElementById("walk-toggle").addEventListener("click", () => {
     if (state.playing) {
+      // Pause freezes the stride right where it is, so the mid-step pose
+      // (and any sore-muscle sparks) can be looked at closely.
       state.playing = false;
-      // Ease back to standing instead of freezing mid-stride.
-      state.walk = false;
       stopLoop();
       render();
       return;
     }
+    // Walk from standing, or resume from a paused mid-step at the same walkT.
     state.walk = true;
     state.playing = true;
     if (state.surface === "flat" && state.view !== "side") state.view = "side";
     persist();
     render();
     startLoop();
+  });
+  document.getElementById("stand-toggle").addEventListener("click", () => {
+    if (!state.walk) return;
+    state.playing = false;
+    state.walk = false;
+    stopLoop();
+    render();
   });
   document.getElementById("reset-view").addEventListener("click", () => {
     state.camera = "three";
@@ -338,6 +346,8 @@ function render() {
   const walkButton = document.getElementById("walk-toggle");
   walkButton.setAttribute("aria-pressed", String(state.playing));
   walkButton.textContent = state.playing ? "Pause" : "Walk";
+  const standButton = document.getElementById("stand-toggle");
+  standButton.hidden = !state.walk;
   const speed = document.getElementById("walk-speed");
   speed.hidden = !(state.walk && (onBody || state.view === "side"));
   viewLabel.textContent = onBody ? cameraTitle() : viewTitle();

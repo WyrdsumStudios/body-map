@@ -13,7 +13,7 @@ import { applyBodyProfile, dofApplication, poseWorldPublic, prepareRig, standing
 import { musclePathList } from "./muscle-data.js";
 import { assignRegions, clearRestLengths, musclePolyline } from "./muscle-model.js";
 import { shapeScales } from "./body-shape.js";
-import { idlePose } from "./solver.js?v=30";
+import { idlePose } from "./solver.js?v=31";
 
 const CREAM = new THREE.Color("#f3e7dc");
 const BLUSH = new THREE.Color("#c9847c");
@@ -254,7 +254,7 @@ function resize() {
 }
 
 async function loadMesh() {
-  const response = await fetch("assets/body/female-mannequin.gltf?v=30");
+  const response = await fetch("assets/body/female-mannequin.gltf?v=31");
   const buffer = await response.arrayBuffer();
   const built = parseGlb(buffer);
   mesh = built.mesh;
@@ -478,8 +478,8 @@ function followPose(dt) {
     displayPoseState = copyPoseValues(currentPose);
     return displayPoseState;
   }
-  // Pause: the app returns the target to standing. Ease out of the last stride
-  // instead of freezing or snapping.
+  // Paused mid-step: hold the stride pose at the frozen walkT (easing toward it
+  // if a slider or mark changed it). Stand: ease back to standing.
   const alpha = 1 - Math.exp(-dt / POSE_TAU);
   displayPoseState = blendPoses(displayPoseState, currentPose, alpha);
   if (poseDistance(displayPoseState, currentPose) < 0.02) displayPoseState = copyPoseValues(currentPose);
@@ -1040,9 +1040,9 @@ function deformedMesh() {
 // to the live skinned surface and pushed outward along the surface normal so a
 // clear gap stays between the body and the start of every bolt.
 // ---------------------------------------------------------------------------
-const SPARK_OUTER = new THREE.Color("#f9681a");
-const SPARK_MID = new THREE.Color("#ffbe3b");
-const SPARK_CORE = new THREE.Color("#fff6d6");
+const SPARK_OUTER = new THREE.Color("#e84a10"); // rich electric vermilion
+const SPARK_MID = new THREE.Color("#ff6b1a"); // deep amber-orange
+const SPARK_CORE = new THREE.Color("#ffd43b"); // crisp bright gold-yellow
 const SPARK_GAP = 0.038; // metres from skin to bolt start (~3.8 cm)
 const SPARK_BOLTS = 3; // bolts per sore muscle
 const SPARK_SEGMENTS = 4;
@@ -1232,7 +1232,7 @@ function makeBolt(id, slot) {
     tilt: (rand() - 0.5) * 0.9,
     roll: rand() * Math.PI * 2,
     shapeSeed: Math.floor(rand() * 1e9),
-    length: 0.044 + rand() * 0.014, // 4.4 - 5.8 cm
+    length: 0.059 + rand() * 0.012, // 5.9 - 7.1 cm (drawn ~5.5 - 7 cm)
     lastShape: -1,
   };
 }
@@ -1298,11 +1298,12 @@ function writeBolt(meshObj, pts, frameX, frameZ, width, colours) {
 
 const _glowColour = new THREE.Color();
 function glowColours(u) {
-  return _glowColour.copy(SPARK_OUTER).lerp(SPARK_MID, 0.35 + 0.4 * (1 - u));
+  // Outer ribbon stays deep vermilion at the root and warms to amber-orange at the tip.
+  return _glowColour.copy(SPARK_OUTER).lerp(SPARK_MID, 0.25 + 0.6 * u);
 }
 const _coreColour = new THREE.Color();
 function coreColours(u) {
-  return _coreColour.copy(SPARK_MID).lerp(SPARK_CORE, 0.55 + 0.35 * (1 - u));
+  return _coreColour.copy(SPARK_CORE).lerp(SPARK_MID, 0.12 * u);
 }
 
 function soreSparkIds() {
@@ -1517,16 +1518,16 @@ function updateSparks(dt) {
         pop = 0.25;
         shapeStep = 0;
       } else {
+        // Staggered flicker: each bolt stays clearly lit for most of its cycle and
+        // only dips briefly (never fully out), so at least 2 of 3 bolts per sore
+        // muscle read clearly at any moment during live playback.
         const period = bolt.period * (strain ? 0.72 : 1);
-        const t = (sparkClock / period + bolt.phase) % 1;
-        if (t < 0.08) alpha = t / 0.08;
-        else if (t < 0.34) alpha = 1;
-        else if (t < 0.56) alpha = 1 - (t - 0.34) / 0.22;
-        else alpha = 0;
-        alpha = alpha * alpha * (3 - 2 * alpha);
-        pop = Math.min(1, t / 0.3);
-        shapeStep = Math.floor(sparkClock / period + bolt.phase) + s;
-        if (strain) alpha = Math.min(1, alpha * 1.15 + (alpha > 0 ? 0.05 : 0));
+        const cycle = sparkClock / period + s / SPARK_BOLTS + bolt.phase * 0.08;
+        const t = cycle % 1;
+        const dip = t < 0.12 ? Math.sin((t / 0.12) * Math.PI) : 0;
+        alpha = 1 - (strain ? 0.18 : 0.28) * dip;
+        pop = 0.25 + 0.75 * dip;
+        shapeStep = Math.floor(cycle) + s;
       }
       if (alpha <= 0.01) {
         bolt.group.visible = false;
@@ -1612,7 +1613,7 @@ function updateSparks(dt) {
         }
       }
       const depth = new THREE.Vector3().crossVectors(lateral, dir).normalize();
-      const glowWidth = 0.0046 * (strain ? 1.15 : 1);
+      const glowWidth = 0.0046 * 1.7 * (strain ? 1.15 : 1);
       writeBolt(bolt.glow, _worldPts, lateral, depth, glowWidth, glowColours);
       writeBolt(bolt.core, _worldPts, lateral, depth, glowWidth * 0.45, coreColours);
       if (overlap > 0) {
@@ -1622,7 +1623,7 @@ function updateSparks(dt) {
         muscleInfo.bolts.push({ slot: s, alpha: 0, overlap });
         return;
       }
-      bolt.glow.material.opacity = 0.92 * alpha;
+      bolt.glow.material.opacity = alpha;
       bolt.core.material.opacity = alpha;
       bolt.group.visible = true;
       sparkStats.bolts += 1;
